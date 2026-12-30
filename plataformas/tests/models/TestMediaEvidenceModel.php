@@ -17,7 +17,7 @@ final class TestMediaEvidenceModel
     public function session(int $sessionId, int $userId): ?array
     {
         return $this->db->fetch('
-            SELECT ts.id, ts.instrument_id, ts.user_id, ts.status,
+            SELECT ts.id, ts.instrument_id, ts.user_id, ts.status, p.company_id AS media_company_id,
                    COALESCE(ts.control_mode, i.control_mode) AS control_mode,
                    i.control_mode AS instrument_control_mode,
                    ts.audio_visual_policy, ts.audio_visual_upload_failure_policy, i.name AS instrument_name
@@ -128,7 +128,7 @@ final class TestMediaEvidenceModel
         );
     }
 
-    public function uploadScreenCapture(int $sessionId, int $userId, int $evidenceId, string $source, int $captureNumber, array $file, ?int $itemId, ?int $blockNumber, string $eventType): array
+    public function uploadScreenCapture(int $sessionId, int $userId, int $evidenceId, string $source, int $captureNumber, array $file, ?int $itemId, ?int $blockNumber, string $eventType, ?int $capturedAt = null): array
     {
         $session = $this->session($sessionId, $userId); $evidence = $this->evidenceForSession($sessionId);
         $recordingStarted = !empty($evidence['recording_started_at']) || (string) ($evidence['status'] ?? '') === 'recording';
@@ -138,6 +138,11 @@ final class TestMediaEvidenceModel
         if (!in_array($mime, ['image/jpeg', 'image/webp'], true)) return ['ok' => false, 'reason' => 'unsupported_screen_capture_type'];
         $size = (int) filesize((string) $file['tmp_name']); $imageInfo = @getimagesize((string) $file['tmp_name']);
         if ($size <= 0 || $size > (1 * 1024 * 1024) || !is_array($imageInfo) || (string) ($imageInfo['mime'] ?? '') !== $mime) return ['ok' => false, 'reason' => 'invalid_screen_capture'];
+        if (ProgressiveMedia::enabled()) {
+            return ProgressiveMedia::capture($this->db, true, $this->storageRoot, (int) $session['media_company_id'],
+                $userId, $sessionId, $evidenceId, (string) $evidence['status'], $source, $captureNumber, (string) $file['tmp_name'],
+                $mime, $itemId, $blockNumber, $eventType, $capturedAt);
+        }
         $relative = 'sessions/' . $sessionId . '/evidence-' . $evidenceId . '/screens/capture-' . $captureNumber . '.' . ($mime === 'image/webp' ? 'webp' : 'jpg'); $absolute = $this->absolutePath($relative); $this->ensureDirectory(dirname($absolute));
         if (!move_uploaded_file((string) $file['tmp_name'], $absolute)) return ['ok' => false, 'reason' => 'screen_capture_storage_failed'];
         $sha256 = hash_file('sha256', $absolute) ?: '';
@@ -154,32 +159,7 @@ final class TestMediaEvidenceModel
         return ['path' => $this->absolutePath((string) $row['storage_key']), 'mime_type' => (string) $row['mime_type'], 'size' => (int) $row['file_size']];
     }
 
-    public function purgeExpiredIfDue(int $retentionDays, int $intervalSeconds = 900): int
-    {
-        $lockPath = TMP_PATH . '/test-media-purge.lock';
-        $handle = @fopen($lockPath, 'c+');
-        if ($handle === false || !flock($handle, LOCK_EX | LOCK_NB)) { if (is_resource($handle)) fclose($handle); return 0; }
-        rewind($handle); $lastRun = (int) trim((string) stream_get_contents($handle));
-        if ($lastRun > 0 && (time() - $lastRun) < max(60, $intervalSeconds)) { flock($handle, LOCK_UN); fclose($handle); return 0; }
-        ftruncate($handle, 0); rewind($handle); fwrite($handle, (string) time()); fflush($handle);
-        $retentionDays = max(1, min(3650, $retentionDays));
-        $cutoff = date('Y-m-d H:i:s', time() - ($retentionDays * 86400));
-        $rows = $this->db->fetchAll('SELECT id,session_id,storage_key FROM test_media_evidence WHERE updated_at < ?', [$cutoff]);
-        $ids = [];
-        foreach ($rows as $row) {
-            $key = trim((string) ($row['storage_key'] ?? ''));
-            if ($key !== '') { $path = $this->absolutePath($key); if (is_file($path)) unlink($path); }
-            $captures = $this->db->fetchAll('SELECT storage_key FROM test_screen_captures WHERE evidence_id=?', [(int) $row['id']]);
-            foreach ($captures as $capture) { $capturePath = $this->absolutePath((string) ($capture['storage_key'] ?? '')); if (is_file($capturePath)) unlink($capturePath); }
-            $this->db->execute('DELETE FROM test_screen_captures WHERE evidence_id=?', [(int) $row['id']]);
-            $ids[] = (int) $row['id'];
-        }
-        if ($ids) { $this->db->execute('DELETE FROM test_media_evidence WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids); }
-        flock($handle, LOCK_UN); fclose($handle);
-        return count($rows);
-    }
-
-    public function setPolicy(int $sessionId, int $userId, string $policy, bool $consented): array
+    public function setPolicy(int $sessionId, int $userId, string $policy, bool $consented, int $restart = 0): array
     {
         $session = $this->session($sessionId, $userId);
         if (!$session || !$this->isAudioVisualMode((string) ($session['control_mode'] ?? ''))) {
@@ -188,21 +168,45 @@ final class TestMediaEvidenceModel
         if (!in_array($policy, ['pause', 'continue', 'block'], true)) {
             return ['ok' => false, 'reason' => 'invalid_policy'];
         }
+        $existing = $this->evidenceForSession($sessionId);
         if (!$consented) {
+            if ($existing && !in_array($existing['status'], ['pending','not_consented'], true)) {
+                return ['ok' => false, 'reason' => 'consent_required'];
+            }
             $this->upsertEvidence($session, 'not_consented', 'consent_required', 'El usuario no acepto la captura audiovisual.');
             return ['ok' => false, 'reason' => 'consent_required'];
         }
 
         $this->db->execute('UPDATE test_sessions SET audio_visual_policy = ? WHERE id = ? AND user_id = ?', [$policy, $sessionId, $userId]);
-        $existing = $this->evidenceForSession($sessionId);
-        $evidence = ($existing && $this->reopenedAfterEvidence($sessionId, $existing))
-            ? $this->createEvidenceSegment($session, (int) ($existing['segment_number'] ?? 1) + 1)
-            : $this->upsertEvidence($session, 'recording', null, null);
+        $reopened = $existing && $this->reopenedAfterEvidence($sessionId, $existing);
+        if ($restart > 0 && (!$existing || $restart !== (int) $existing['id'] || !ProgressiveMedia::enabled()
+            || !in_array($existing['status'], ['recording','uploading'], true))) {
+            return ['ok' => false, 'reason' => 'invalid_segment'];
+        }
+        if ($existing && !$reopened && in_array($existing['status'], ['saved','processing','partial','failed'], true)) {
+            return ['ok' => false, 'reason' => 'evidence_closed'];
+        }
+        if ($restart || $reopened) {
+            $evidence = $this->db->transaction(function (Database $db) use ($restart, $existing, $session): array {
+                if ($restart) {
+                    $updated = $db->execute("UPDATE test_media_evidence SET status='failed', failure_code='interrupted',
+                        failure_reason='Grabación interrumpida al recargar', updated_at=NOW()
+                        WHERE id=? AND status IN ('recording','uploading')", [$restart]);
+                    if (!$updated) {
+                        throw new RuntimeException('El segmento cambió antes de la reanudación.');
+                    }
+                }
+                return $this->createEvidenceSegment($session, (int) $existing['segment_number'] + 1);
+            });
+        } else {
+            $evidence = $existing && in_array($existing['status'], ['recording','uploading'], true)
+                ? $existing : $this->upsertEvidence($session, 'recording', null, null);
+        }
 
-        return ['ok' => true, 'evidence_id' => (int) $evidence['id'], 'policy' => $policy];
+        return ['ok' => true, 'evidence_id' => (int) $evidence['id'], 'policy' => $policy] + ProgressiveMedia::outbox($this->db, true, $sessionId, $evidence);
     }
 
-    public function uploadChunk(int $sessionId, int $userId, int $evidenceId, int $chunkNumber, array $file, ?string $mimeType): array
+    public function uploadChunk(int $sessionId, int $userId, int $evidenceId, int $chunkNumber, array $file, ?string $mimeType, ?int $offset = null): array
     {
         $session = $this->session($sessionId, $userId);
         $evidence = $this->evidenceForSession($sessionId);
@@ -221,52 +225,20 @@ final class TestMediaEvidenceModel
             return ['ok' => false, 'reason' => 'unsupported_media_type'];
         }
 
-        $relative = 'sessions/' . $sessionId . '/evidence-' . $evidenceId . '/chunks/chunk-' . $chunkNumber . '.bin';
-        $absolute = $this->absolutePath($relative);
-        $this->ensureDirectory(dirname($absolute));
-        if (!move_uploaded_file((string) $file['tmp_name'], $absolute)) {
-            return ['ok' => false, 'reason' => 'chunk_storage_failed'];
-        }
-
         $operational = (new PlatformSettingsModel())->operationalSettings();
         $chunkLimit = (int) $operational['test_evidence_chunk_size_mb'] * 1024 * 1024;
         $maxEvidenceSize = (int) $operational['test_evidence_max_size_mb'] * 1024 * 1024;
-        $size = (int) filesize($absolute);
-        if ($size > $chunkLimit) {
-            @unlink($absolute);
-            return ['ok' => false, 'reason' => 'chunk_too_large'];
+        $stream = ProgressiveMedia::receive($this->db, true, $this->storageRoot, $sessionId, $userId,
+            (int) ($session['media_company_id'] ?? 0), $evidenceId, $chunkNumber, (string) $file['tmp_name'],
+            $mimeType, $chunkLimit, $maxEvidenceSize, $offset);
+        if ($stream !== null) {
+            return $stream;
         }
-        $sha256 = hash_file('sha256', $absolute) ?: null;
-        $accepted = $this->db->transaction(function (Database $db) use ($evidenceId, $chunkNumber, $relative, $size, $sha256, $mimeType, $maxEvidenceSize): bool {
-            $evidence = $db->fetch('SELECT uploaded_bytes FROM test_media_evidence WHERE id = ? FOR UPDATE', [$evidenceId]);
-            if (!$evidence) {
-                return false;
-            }
-            $previous = $db->fetch('SELECT size_bytes FROM test_media_chunks WHERE evidence_id = ? AND chunk_number = ? FOR UPDATE', [$evidenceId, $chunkNumber]);
-            $previousSize = $previous ? (int) $previous['size_bytes'] : 0;
-            if ((int) $evidence['uploaded_bytes'] - $previousSize + $size > $maxEvidenceSize) {
-                return false;
-            }
-            $delta = $size - $previousSize;
-            $db->execute('
-                INSERT INTO test_media_chunks (evidence_id, chunk_number, storage_key, size_bytes, sha256)
-                VALUES (?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE storage_key = VALUES(storage_key), size_bytes = VALUES(size_bytes), sha256 = VALUES(sha256), uploaded_at = CURRENT_TIMESTAMP
-            ', [$evidenceId, $chunkNumber, $relative, $size, $sha256]);
-            $db->execute('UPDATE test_media_evidence SET uploaded_bytes = GREATEST(0, uploaded_bytes + ?), status = "uploading", mime_type = ?, recording_started_at = COALESCE(recording_started_at, NOW()), upload_started_at = COALESCE(upload_started_at, NOW()), updated_at = NOW() WHERE id = ?', [$delta, $mimeType, $evidenceId]);
-            return true;
-        });
-
-        if (!$accepted) {
-            $stored = $this->db->fetch('SELECT storage_key FROM test_media_chunks WHERE evidence_id=? AND chunk_number=? LIMIT 1', [$evidenceId, $chunkNumber]);
-            if (!$stored && is_file($absolute)) @unlink($absolute);
-            return ['ok' => false, 'reason' => 'evidence_too_large'];
-        }
-
-        return ['ok' => true, 'chunk_number' => $chunkNumber, 'size_bytes' => $size, 'sha256' => $sha256];
+        return PendingMediaChunk::receive($this->db, true, $sessionId, $userId, $evidenceId,
+            $chunkNumber, (string) $file['tmp_name'], $mimeType, $chunkLimit, $maxEvidenceSize);
     }
 
-    public function finalize(int $sessionId, int $userId, int $evidenceId, ?int $durationSeconds = null): array
+    public function finalize(int $sessionId, int $userId, int $evidenceId, ?int $durationSeconds = null, ?int $expectedTotal = null): array
     {
         $session = $this->session($sessionId, $userId);
         $evidence = $this->evidenceForSession($sessionId);
@@ -277,15 +249,39 @@ final class TestMediaEvidenceModel
             return ['ok' => false, 'reason' => 'evidence_failed'];
         }
 
-        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key FROM test_media_chunks WHERE evidence_id = ? ORDER BY chunk_number ASC', [$evidenceId]);
+        if (PendingMediaChunk::pending(true, $sessionId, $evidenceId)) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        if (in_array($evidence['status'], ['saved', 'processing'], true)) {
+            return ['ok' => true, 'status' => $evidence['status'], 'duplicate' => true];
+        }
+        if ($evidence['status'] !== 'uploading') {
+            return ['ok' => false, 'reason' => 'no_chunks'];
+        }
+        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key, size_bytes, sha256 FROM test_media_chunks WHERE evidence_id = ? ORDER BY chunk_number ASC', [$evidenceId]);
         if (!$chunks) {
             $this->markFailure($evidenceId, 'no_chunks', 'No se recibieron fragmentos de video.');
             return ['ok' => false, 'reason' => 'no_chunks'];
         }
 
         $expectedChunk = 0;
+        if ($expectedTotal !== null && $expectedTotal !== count($chunks)) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        $streamKey = (string) $chunks[0]['storage_key'];
+        $progressive = ProgressiveMedia::isStream($streamKey);
+        if (!$progressive && ($expectedTotal === null || !PendingMediaChunk::completeSet(true, $sessionId,
+            $evidenceId, $chunks, (int) $evidence['uploaded_bytes']))) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        if ($progressive) {
+            $pending = $this->absolutePath($streamKey) . '.upload';
+            if (!is_file($pending) || filesize($pending) !== (int) $evidence['uploaded_bytes']) {
+                return ['ok' => false, 'reason' => 'segment_inconsistent'];
+            }
+        }
         foreach ($chunks as $chunk) {
-            if ((int) $chunk['chunk_number'] !== $expectedChunk || !is_file($this->absolutePath((string) $chunk['storage_key']))) {
+            if ((int) $chunk['chunk_number'] !== $expectedChunk || ($progressive ? $chunk['storage_key'] !== $streamKey : !is_file($this->absolutePath((string) $chunk['storage_key'])))) {
                 $this->markFailure($evidenceId, 'missing_chunk', 'Falta un fragmento de la evidencia.');
                 return ['ok' => false, 'reason' => 'missing_chunk'];
             }
@@ -301,8 +297,15 @@ final class TestMediaEvidenceModel
         $mimeType = strtolower((string) ($evidence['mime_type'] ?? 'video/webm'));
         $extension = strpos($mimeType, 'video/mp4') === 0 ? 'mp4' : 'webm';
         $relative = 'sessions/' . $sessionId . '/evidence-' . $evidenceId . '.' . $extension;
-        $this->db->execute('UPDATE test_media_evidence SET status="processing", storage_key=?, duration_seconds=?, recording_finished_at=COALESCE(recording_finished_at,NOW()), upload_finished_at=NOW(), processing_status="queued", processing_error=NULL, processed_at=NULL, updated_at=NOW() WHERE id=? AND status IN ("uploading","processing")', [$relative, $durationSeconds !== null ? max(0, $durationSeconds) : null, $evidenceId]);
-        (new TestMediaProcessingService($this->db))->enqueue($evidenceId);
+        if ($progressive) {
+            $relative = $streamKey;
+        }
+        $this->db->transaction(function (Database $db) use ($relative, $durationSeconds, $evidenceId): void {
+            $changed = $db->execute('UPDATE test_media_evidence SET status="processing", storage_key=?, duration_seconds=?, recording_finished_at=COALESCE(recording_finished_at,NOW()), upload_finished_at=NOW(), processing_status="queued", processing_error=NULL, processed_at=NULL, updated_at=NOW() WHERE id=? AND status="uploading"', [$relative, $durationSeconds !== null ? max(0, $durationSeconds) : null, $evidenceId]);
+            if (!$changed || !(new TestMediaProcessingService($this->db))->enqueue($evidenceId)) {
+                throw new RuntimeException('No se pudo encolar la evidencia.');
+            }
+        });
         return ['ok' => true, 'status' => 'processing', 'storage_key' => $relative, 'chunks_total' => count($chunks)];
     }
 
@@ -378,10 +381,17 @@ final class TestMediaEvidenceModel
         if (!$chunks) return ['ok' => false, 'reason' => 'no_chunks'];
         $mime = strtolower((string) ($evidence['mime_type'] ?? 'video/webm')); $extension = strpos($mime, 'video/mp4') === 0 ? 'mp4' : 'webm';
         $relative = 'sessions/' . $sessionId . '/evidence-' . (int) $evidence['id'] . '-partial.' . $extension; $absolute = $this->absolutePath($relative); $this->ensureDirectory(dirname($absolute));
-        $output = fopen($absolute . '.part', 'wb'); if ($output === false) return ['ok' => false, 'reason' => 'partial_storage_failed'];
-        $expected = 0; $joined = 0;
-        try { foreach ($chunks as $chunk) { if ((int) $chunk['chunk_number'] !== $expected) break; $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb'); if ($input === false) break; $joined += (int) stream_copy_to_stream($input, $output); fclose($input); $expected++; } } finally { fclose($output); }
-        if ($expected === 0 || $joined <= 0 || !rename($absolute . '.part', $absolute)) { @unlink($absolute . '.part'); return ['ok' => false, 'reason' => 'partial_storage_failed']; }
+        if (ProgressiveMedia::isStream($chunks[0]['storage_key'])) {
+            $relative = $chunks[0]['storage_key'];
+            $result = ProgressiveMedia::publish($this->db, true, (int) $evidence['id'], $this->storageRoot, $relative, true);
+            $joined = $result['file_size'];
+            $expected = $result['chunks_total'];
+        } else {
+            $output = fopen($absolute . '.part', 'wb'); if ($output === false) return ['ok' => false, 'reason' => 'partial_storage_failed'];
+            $expected = 0; $joined = 0;
+            try { foreach ($chunks as $chunk) { if ((int) $chunk['chunk_number'] !== $expected) break; $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb'); if ($input === false) break; $joined += (int) stream_copy_to_stream($input, $output); fclose($input); $expected++; } } finally { fclose($output); }
+            if ($expected === 0 || $joined <= 0 || !rename($absolute . '.part', $absolute)) { @unlink($absolute . '.part'); return ['ok' => false, 'reason' => 'partial_storage_failed']; }
+        }
         $this->db->execute('UPDATE test_media_evidence SET status="partial",storage_key=?,file_size=?,processing_status="completed",processing_error=NULL,processing_summary_json=?,processed_at=NOW(),updated_at=NOW() WHERE id=?', [$relative, $joined, json_encode(['processor' => 'manual_partial_assembly_v1', 'chunks_joined' => $expected, 'partial' => true], JSON_UNESCAPED_UNICODE), (int) $evidence['id']]);
         $this->auditAdminAccess($sessionId, $actorUserId, 'video_viewed');
         return ['ok' => true, 'chunks_joined' => $expected, 'file_size' => $joined];
@@ -510,7 +520,7 @@ final class TestMediaEvidenceModel
                 continue;
             }
             if (is_file($path)) {
-                @unlink($path);
+                if (!@unlink($path) && is_file($path)) throw new RuntimeException("No se pudo retirar el archivo de evidencia.");
             }
         }
     }
@@ -532,7 +542,7 @@ final class TestMediaEvidenceModel
             if ($item->isDir()) {
                 @rmdir($item->getPathname());
             } else {
-                @unlink($item->getPathname());
+                if (!@unlink($item->getPathname()) && is_file($item->getPathname())) throw new RuntimeException("No se pudo retirar el archivo de evidencia.");
             }
         }
         @rmdir($realPath);

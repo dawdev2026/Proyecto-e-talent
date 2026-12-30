@@ -1,4 +1,29 @@
 $(function () {
+    var av = window.AssessmentOutbox;
+    var continuous = !!(av && av.continuous);
+    function prioritized(url, options) {
+        return continuous ? av.priorityRequest(url, options) : window.fetch(url, options);
+    }
+    function afterDelivery(url) {
+        if (continuous) av.navigate();
+        window.location.href = url;
+    }
+    function confirmAcademicSave($form) {
+        if (!continuous) return;
+        // El guardado final ya incluye las respuestas. Un borrador tardío no debe reabrirlo.
+        $form.data('av-academic-saved', true).data('draft-save-queued', false);
+        window.clearTimeout($form.data('draft-save-timer'));
+        $form.removeData('draft-save-timer');
+    }
+    function returnToAssignments($form, progress, fallback) {
+        $form.data('test-allow-exit',true);
+        var navigate = function () {
+            progress.remove();
+            afterDelivery(String($form.attr('data-my-tests-url') || (continuous ? '' : fallback) || '/my-tests'));
+        };
+        if (continuous) navigate();
+        else window.setTimeout(navigate,500);
+    }
     function updateAppViewportHeight() {
         var viewport = window.visualViewport;
         var height = viewport && viewport.height ? viewport.height : window.innerHeight;
@@ -996,6 +1021,14 @@ $(function () {
             }
 
             $table.DataTable(options);
+            var scrollLabel = $table.attr('data-scroll-label');
+            if (scrollLabel) {
+                var $scroll = $table.parent('.table-responsive');
+                if ($scroll.length) {
+                    $scroll.attr({role: 'region', 'aria-label': scrollLabel, tabindex: '0'});
+                    $scroll.closest('[data-users-container]').removeAttr('role aria-label tabindex');
+                }
+            }
         });
     }
 
@@ -2170,15 +2203,16 @@ $(function () {
                 if (typeof options.appendActivityMetadata === 'function') {
                     options.appendActivityMetadata(body, metadata || {});
                 }
-                return window.fetch(activityUrl, {
+                return prioritized(activityUrl, {
                     method: 'POST', credentials: 'same-origin',
                     headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json'},
                     body: body.toString(), keepalive: Boolean(keepalive)
                 }).then(function (response) {
-                    if (options.requireActivityJson !== true && expectJson !== true) return {ok: response.ok};
+                    if (!continuous && options.requireActivityJson !== true && expectJson !== true) return {ok: response.ok};
                     return response.json().then(function (payload) {
                         return {
                             ok: response.ok && payload && payload.ok === true,
+                            excluded: continuous && payload && payload.excluded === true,
                             payload: payload,
                             message: payload && payload.message ? String(payload.message) : ''
                         };
@@ -2210,6 +2244,8 @@ $(function () {
                 };
                 return {
                     upload: function (blob, number) {
+                        var queue = window.AssessmentOutbox && window.AssessmentOutbox.get(mediaOptions.form);
+                        if (queue) return queue.store('video', number, blob, (mediaOptions.getMimeType && mediaOptions.getMimeType(blob)) || blob.type || 'video/webm');
                         var attempt = function (index) {
                             return requestChunk(blob, number).catch(function (error) {
                                 if (index >= maxAttempts) throw error;
@@ -2323,7 +2359,9 @@ $(function () {
                 return wait(250).then(function () { return waitForEvidence(attempt + 1); });
             };
             return waitForEvidence(0).then(function (evidenceId) {
-                var number = controller.captureNumber++;
+                var number = Number($form.data('capture-base') || 0) + controller.captureNumber++;
+                var queue = window.AssessmentOutbox && window.AssessmentOutbox.get($form[0]);
+                if (queue) return queue.store('capture', number, blob, blob.type, source, eventType || 'periodic');
                 var data = new FormData(); data.append('csrf_token', csrfToken); data.append('evidence_id', evidenceId); data.append('capture_source', source); data.append('capture_number', String(number)); data.append('event_type', eventType || 'periodic'); data.append('capture', blob, 'capture-' + number + (blob.type === 'image/webp' ? '.webp' : '.jpg'));
                 var maxAttempts = 3;
                 var send = function (attempt) { return window.fetch(captureUrl, {method: 'POST', credentials: 'same-origin', headers: {'Accept': 'application/json'}, body: data}).then(function (response) { return response.json().catch(function () { return {}; }).then(function (payload) { if (!response.ok || !payload.ok) throw new Error(payload.reason || 'screen_capture_upload_failed'); return payload; }); }).catch(function (error) { if (attempt < maxAttempts) return wait(700 * attempt).then(function () { return send(attempt + 1); }); throw error; }); };
@@ -2710,6 +2748,7 @@ $(function () {
                 });
             }
         });
+        var pendingChunks = 0, mediaIntegrityFailure = null, reportTransferRisk = function () {};
         var screenController = null;
         var audioVisualBrowserLog = initAudioVisualBrowserLog($form);
         var $audioVisualReconnectPanel = $form.find('[data-audio-visual-reconnect-panel]');
@@ -2795,6 +2834,9 @@ $(function () {
                     return payload;
                 });
             }).then(function (payload) {
+                return window.AssessmentOutbox ? window.AssessmentOutbox.init($form[0], csrf, payload, initPayload) : payload;
+            }).then(function (payload) {
+                $form.data('capture-base', payload.outbox ? payload.outbox.firstCapture : 0);
                 $form.attr('data-media-evidence-id', String(payload.evidence_id || ''));
                 return requestAudioVisualDevices($form);
             }).then(function (stream) {
@@ -2802,10 +2844,11 @@ $(function () {
                 var mediaRecorder;
                 var chunkNumber = 0;
                 var uploadChain = Promise.resolve();
-                var pendingChunks = 0;
+                pendingChunks = 0;
                 var maxPendingChunks = 4;
                 var mediaStartedAt = 0;
-                var mediaIntegrityFailure = null;
+                mediaIntegrityFailure = null;
+                reportTransferRisk = mediaRisk;
                 var mimeCandidates = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'];
                 var mimeType = mimeCandidates.find(function (candidate) { return MediaRecorder.isTypeSupported(candidate); }) || '';
                 var quality = {
@@ -2835,6 +2878,7 @@ $(function () {
                     getChunkUrl: function () { return mediaChunkUrl; },
                     getFailureUrl: function () { return mediaFailureUrl; },
                     getMimeType: function (blob) { return mimeType || blob.type || 'video/webm'; },
+                    form: $form[0],
                     onRetry: function (number, attempt, error) { mediaRisk('upload_retry_requested', 'attention', null, { chunk_number: number, attempt: attempt, reason: error.message || 'network_error' }); }
                 });
 
@@ -2849,6 +2893,7 @@ $(function () {
                     }
                     pendingChunks++;
                     var number = chunkNumber++;
+                    $form.data('av-chunk-count', chunkNumber);
                     uploadChain = uploadChain.then(function () { return mediaTransport.upload(blob, number); }).catch(function (error) {
                         mediaRisk('recording_upload_failed', 'risk', null, { chunk_number: number, attempts: 3, reason: error.message || 'upload_failed' });
                         mediaIntegrityFailure = error;
@@ -3037,7 +3082,11 @@ $(function () {
                     activeStream.getTracks().forEach(function (track) { track.stop(); });
                     screenController.stop();
                 });
-                return true;
+                // El botón de inicio requiere el grabador y las dos capturas de prueba.
+                return screenCapturePromise.catch(function (error) {
+                    $form.data('audio-visual-cleanup')();
+                    throw error;
+                });
             });
         }
 
@@ -3050,7 +3099,7 @@ $(function () {
             var uploadFailurePolicy = $form.attr('data-audio-visual-upload-failure-policy') || 'continue';
             if (!recorder || !finalizeUrl || !evidenceId || !screenController || !screenController.capture || !screenController.flushUploads) return Promise.reject(new Error('audio_visual_recorder_or_evidence_missing'));
             if (screenController && screenController.stopScheduling) screenController.stopScheduling();
-            var update = function (percent, label, detail, eta) { if (progress && progress.update) progress.update(percent, label, detail, eta); };
+            var update = function (percent, label, detail, eta) { if (!continuous && progress && progress.update) progress.update(percent, label, detail, eta); };
             var startedScreenCapture = $form.data('audio-visual-started-screen-capture');
             update(55, 'Guardando capturas de pantalla…', 'Se generará una captura final y se confirmarán las capturas pendientes.', 12);
             return Promise.resolve(startedScreenCapture).then(function () {
@@ -3058,7 +3107,7 @@ $(function () {
                 return screenController && screenController.flushUploads ? screenController.flushUploads() : null;
             }).then(function () {
                 return screenController && screenController.flushUploads ? screenController.flushUploads().catch(function (error) {
-                    mediaRisk('screen_capture_upload_failed', 'risk', null, {reason: error && error.message || 'capture_upload_failed', attempts: 3});
+                    reportTransferRisk('screen_capture_upload_failed', 'risk', null, {reason: error && error.message || 'capture_upload_failed', attempts: 3});
                     mediaIntegrityFailure = error || new Error('screen_capture_upload_failed');
                     throw mediaIntegrityFailure;
                 }) : null;
@@ -3068,7 +3117,7 @@ $(function () {
                     return screenController.flushUploads().then(function () { return screenController.capture('assessment_finished'); });
                 }) : null;
             }).then(function () {
-                update(72, 'Cerrando la grabación de video…', 'Las capturas se guardaron. Esperando el último fragmento del video.', 8);
+                update(72, 'Cerrando la grabación de video…', 'Preparando el último fragmento del video.', 8);
                 return new Promise(function (resolve, reject) {
                     if (recorder.state === 'inactive') { resolve(); return; }
                     var timeout = window.setTimeout(function () { reject(new Error('recorder_stop_timeout')); }, 10000);
@@ -3076,28 +3125,39 @@ $(function () {
                     try { recorder.stop(); } catch (error) { window.clearTimeout(timeout); reject(error); }
                 });
             }).then(function () {
-                update(82, 'Confirmando fragmentos del video…', 'Los fragmentos se envían durante la evaluación; ahora se espera el envío final pendiente.', Math.max(5, pendingChunks * 3 + 5));
+                update(82, 'Preparando el envío de video…', 'Guardando los fragmentos pendientes de transmisión.', Math.max(5, pendingChunks * 3 + 5));
                 var uploadChain = typeof getUploadChain === 'function' ? getUploadChain() : null;
-                return Promise.resolve(uploadChain);
+                return Promise.resolve(uploadChain).then(function () {
+                    var queue = window.AssessmentOutbox && window.AssessmentOutbox.get($form[0]);
+                    return queue && !continuous ? queue.flush() : null;
+                });
             }).then(function () {
                 if (mediaIntegrityFailure || $form.data('audio-visual-integrity-failure')) throw new Error('audio_visual_evidence_incomplete');
+                if (continuous) {
+                    return av.get($form[0]).handoff(Number($form.data('av-chunk-count')),
+                        Math.max(0, Math.round((Date.now() - $form.data('audio-visual-started-at')) / 1000))).then(function () {
+                        $form.data('audio-visual-cleanup')();
+                        return {ok:true, pending:true};
+                    });
+                }
                 update(94, 'Finalizando evidencia audiovisual…', 'El servidor está verificando las capturas y el video recibidos.', 5);
                 function requestFinalize(attempt) {
                         var payload = new URLSearchParams();
                         payload.append('csrf_token', csrfToken);
                         payload.append('evidence_id', evidenceId);
+                        payload.append('chunks_total', String($form.data('av-chunk-count') || 0));
                         payload.append('duration_seconds', String(Math.max(0, Math.round((Date.now() - ($form.data('audio-visual-started-at') || Date.now())) / 1000))));
                         return window.fetch(finalizeUrl, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json' }, body: payload.toString() }).then(function (response) {
                             return response.json().catch(function () { return { ok: false, reason: 'invalid_finalize_response' }; }).then(function (result) {
                                 if (!result.ok && attempt < 3) {
-                                    mediaRisk('upload_retry_requested', 'attention', null, { attempt: attempt, reason: result.reason || 'finalize_failed' });
+                                    reportTransferRisk('upload_retry_requested', 'attention', null, { attempt: attempt, reason: result.reason || 'finalize_failed' });
                                     return requestFinalize(attempt + 1);
                                 }
                                 return result;
                             });
                         }).catch(function (error) {
                             if (attempt < 3) {
-                                mediaRisk('upload_retry_requested', 'attention', null, { attempt: attempt, reason: error.message || 'network_error' });
+                                reportTransferRisk('upload_retry_requested', 'attention', null, { attempt: attempt, reason: error.message || 'network_error' });
                                 return requestFinalize(attempt + 1);
                             }
                             return { ok: false, reason: error.message || 'network_error' };
@@ -3482,7 +3542,10 @@ $(function () {
                 if (!result || result.ok !== true) throw new Error((result && result.message) || 'No se pudo activar la sesión.');
                 $form.find('[data-assessment-preparation-chrome]').remove();
                 if (audioVisualMode) {
-                    sendActivity('audio_visual_recording_started', {source: 'supervised_preflight'});
+                    // Conservar el envío de respaldo cuando falta el acuse del servidor.
+                    if (!result.payload || result.payload.recording_start_recorded !== true) {
+                        sendActivity('audio_visual_recording_started', {source: 'supervised_preflight'});
+                    }
                     var screen = $form.data('audio-visual-screen');
                     if (screen) {
                         screen.startPeriodic();
@@ -3678,6 +3741,9 @@ $(function () {
         });
 
         $form.on('click.testSupervised', '[data-supervised-start]', function () {
+            var startButton = $(this);
+            if (startButton.data('preparing')) return;
+            startButton.data('preparing', true).attr('aria-busy', 'true');
             var startMedia = audioVisualMode && $form.data('audio-visual-init') ? $form.data('audio-visual-init')() : $.Deferred().resolve().promise();
             Promise.resolve(startMedia).then(function () {
                 if (!audioVisualMode) {
@@ -3688,6 +3754,8 @@ $(function () {
                 showInstructionsStage();
             }).catch(function () {
                 $form.find('[data-audio-visual-status]').removeClass('d-none alert-secondary alert-success').addClass('alert-danger').text('No se pudo activar la cámara y el micrófono. Revisa los permisos del navegador e inténtalo nuevamente.');
+            }).finally(function () {
+                startButton.removeData('preparing').removeAttr('aria-busy');
             });
         });
 
@@ -3704,10 +3772,11 @@ $(function () {
         if (componentValidationRequired) {
             var $consent = $form.find('[data-audio-visual-consent]');
             var $startButton = $form.find('[data-supervised-start]');
-            $startButton.prop('disabled', !$consent.is(':checked'));
+            $startButton.prop('disabled', $consent.is('[data-awaiting-consent-handler]') || !$consent.is(':checked'));
             $consent.on('change.audioVisual', function () {
                 runAudioVisualConsentPreflight($form, $consent, $startButton, $form.find('[data-audio-visual-status]')[0], audioVisualCompatibility);
             });
+            $consent.filter('[data-awaiting-consent-handler]').prop('checked',false).prop('disabled',false).removeAttr('data-awaiting-consent-handler');
             $form.on('click.audioVisualPreflightRetry', '[data-audio-visual-preflight-retry]', function () {
                 $consent.prop('checked', true);
                 runAudioVisualConsentPreflight($form, $consent, $startButton, $form.find('[data-audio-visual-status]')[0], audioVisualCompatibility);
@@ -3739,7 +3808,7 @@ $(function () {
                     finalData.delete('test_action');
                     var finalAction = postedActions.length ? String(postedActions[postedActions.length - 1]) : (action || 'complete');
                     finalData.set('test_action', finalAction);
-                    return window.fetch($form.attr('action') || window.location.href, {
+                    return prioritized($form.attr('action') || window.location.href, {
                         method: 'POST',
                         credentials: 'same-origin',
                         headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -3747,7 +3816,7 @@ $(function () {
                     }).then(function (response) {
                         return response.json().catch(function () { return {}; }).then(function (payload) {
                             answersWereConfirmed = payload.answers_saved === true && payload.answers_verified === true;
-                            if (!response.ok || payload.ok !== true || !answersWereConfirmed || payload.activity_recorded !== true) {
+                            if (!response.ok || payload.ok !== true || !answersWereConfirmed || (continuous && payload.result_verified !== true) || payload.activity_recorded !== true) {
                                 var error = new Error(payload.reason || 'answers_save_failed');
                                 error.payload = payload;
                                 throw error;
@@ -3757,18 +3826,19 @@ $(function () {
                     });
                 })
                 .then(function (payload) {
+                    confirmAcademicSave($form);
                     progress.update(34, 'Respuestas guardadas y verificadas', 'El servidor confirmó ' + Number(payload.answers_saved_count || 0) + ' respuestas antes de avanzar.', 14);
-                    return new Promise(function (resolve) { window.setTimeout(resolve, 350); }).then(function () {
-                        progress.update(44, 'Registro de actividad confirmado', 'La actividad de cierre se registró después de verificar las respuestas.', 12);
+                    return (continuous ? Promise.resolve() : new Promise(function (resolve) { window.setTimeout(resolve, 350); })).then(function () {
+                        progress.update(44, 'Evaluación guardada', 'Registro de actividad confirmado. Volviendo a Mis Evaluaciones…', 1);
                         return $form.data('audio-visual-finalize')
                             ? Promise.resolve($form.data('audio-visual-finalize')(progress)).then(function () { return payload; })
                             : payload;
                     });
                 })
                 .then(function (payload) {
-                    progress.update(100, 'Guardado completado', 'Respuestas, actividad, capturas y video confirmados.', 0);
+                    progress.update(100, 'Evaluación guardada', continuous ? 'Actividad confirmada. Puedes continuar mientras se envían las evidencias.' : 'Respuestas, actividad, capturas y video confirmados.', 0);
                     $form.data('audio-visual-finalized', true).data('test-allow-exit', true);
-                    window.setTimeout(function () { progress.remove(); window.location.href = String($form.attr('data-my-tests-url') || payload.redirect_url || '/my-tests'); }, 500);
+                    returnToAssignments($form, progress, payload.redirect_url);
                 })
                 .catch(function (error) {
                     progress.remove();
@@ -3779,7 +3849,11 @@ $(function () {
                             return;
                         }
                         $form.data('audio-visual-finalizing', true);
-                        showNotification('error', 'Las respuestas y la actividad están guardadas, pero la evidencia audiovisual no se confirmó. No vuelvas a enviar el test; solicita asistencia.');
+                        if (continuous && $form.data('av-academic-saved')) {
+                            returnToAssignments($form, progress);
+                            return;
+                        }
+                        showNotification('error', 'Las respuestas están guardadas. Comprueba el resultado antes de continuar. Si la evidencia sigue pendiente, solicita asistencia sin repetir el test.');
                         return;
                     }
                     $form.removeData('test-saving-exit').removeData('test-allow-exit');
@@ -4093,7 +4167,7 @@ $(function () {
         $form.find('button, input, textarea, select').prop('disabled', true);
         progress.update(10, ['time_expired', 'process_expired'].includes(action) ? 'Guardando respuestas antes de cerrar…' : 'Guardando respuestas…');
 
-        fetch(form.action || window.location.href, {
+        prioritized(form.action || window.location.href, {
             method: 'POST',
             credentials: 'same-origin',
             headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
@@ -4123,6 +4197,7 @@ $(function () {
         if ($form.attr('data-evaluation-preview') === '1') return;
 
         var abandonOnExit = function () {
+            if (continuous && $form.data('av-academic-saved')) return;
             if (!$form.data('evaluation-supervised-active') || $form.data('test-allow-exit')) return;
             var prepared = draftFormData($form, 'page_exit');
             prepared.formData.set('evaluation_survey_action', 'abandon');
@@ -4839,6 +4914,7 @@ $(function () {
     }
 
     function saveDraftAnswers($form, options) {
+        if (continuous && $form.data('av-academic-saved')) return Promise.resolve();
         options = options || {};
         if (!$form.length || !window.fetch || !window.FormData) {
             return Promise.resolve();
@@ -4876,7 +4952,7 @@ $(function () {
             }
         }
 
-        var savePromise = window.fetch(url, {
+        var savePromise = prioritized(url, {
             method: 'POST',
             credentials: 'same-origin',
             headers: {
@@ -5220,8 +5296,41 @@ $(function () {
     }
 
     var drawerHistory = [];
+    var correctionTrigger = null;
+
+    // Mantener el teclado dentro de la corrección mientras el panel esté abierto.
+    $(document).on('keydown.importCorrection', function (event) {
+        if (!correctionTrigger || event.isDefaultPrevented()) return;
+        var $drawer = $('#appDrawer.is-open');
+        if (!$drawer.length) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeDrawer();
+        } else if (event.key === 'Tab') {
+            var $controls = $drawer.find('a[href],button,input,select,textarea,[tabindex]')
+                .filter(':visible').not(':disabled,[tabindex="-1"]');
+            var first = $controls[0], last = $controls[$controls.length - 1];
+            if (!first) return;
+            if (!$drawer[0].contains(document.activeElement) ||
+                document.activeElement === (event.shiftKey ? first : last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            }
+        }
+    });
 
     function initializeDrawerBody($body) {
+        var $correction = $body.find('[data-import-row-correction-form]');
+        if ($correction.length && correctionTrigger) {
+            var $invalid = $correction.find('[aria-invalid="true"]').first();
+            var target = $invalid[0] || $correction.find('input:visible, select:visible')[0];
+            window.requestAnimationFrame(function () {
+                if (target && target.isConnected && $('#appDrawer').hasClass('is-open')) {
+                    target.focus();
+                    target.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+                }
+            });
+        }
         initNotifications($body);
         initDataTables($body);
         initPromptEditors($body);
@@ -5284,6 +5393,7 @@ $(function () {
         window.requestAnimationFrame(function () {
             $drawer.addClass('is-open').attr('aria-hidden', 'false');
             $backdrop.addClass('is-open');
+            if (correctionTrigger) $drawer.find('.app-drawer-close').trigger('focus');
         });
 
         if (options.html) {
@@ -5308,10 +5418,16 @@ $(function () {
         });
     }
 
-    function closeDrawer() {
+    function closeDrawer(returnTo) {
         var $drawer = $('#appDrawer');
         var $backdrop = $('.app-drawer-backdrop');
 
+        if (correctionTrigger) {
+            var target = returnTo && returnTo.nodeType === 1 ? returnTo : correctionTrigger;
+            correctionTrigger = null;
+            $drawer.removeAttr('aria-labelledby');
+            if (target.isConnected) target.focus();
+        }
         $drawer.removeClass('is-open').attr('aria-hidden', 'true');
         $backdrop.removeClass('is-open');
         $('body').removeClass('drawer-open');
@@ -5352,6 +5468,8 @@ $(function () {
         var $target = targetId ? $('#' + String(targetId).replace(/^#/, '')) : $();
         if (!$target.length || $trigger.hasClass('disabled')) return;
 
+        var activityGrid = targetId === 'evaluation-activity-grid';
+        if (activityGrid && $target.attr('aria-busy') === 'true') return;
         var originalHtml = $trigger.html();
         $trigger.addClass('disabled').attr({'aria-disabled': 'true', 'aria-busy': 'true'}).html('<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Cargando...');
         $target.attr('aria-busy', 'true').addClass('drawer-partial-loading');
@@ -5362,8 +5480,12 @@ $(function () {
             dataType: 'html',
             headers: {'X-Requested-With': 'XMLHttpRequest'}
         }).done(function (html) {
+            var retainFocus = activityGrid && $target[0].contains(document.activeElement);
             $target.html(html);
             initializeDrawerBody($target);
+            if (retainFocus) {
+                $target.find('[data-activity-page-summary]').first().trigger('focus');
+            }
         }).fail(function () {
             showNotification('danger', 'No se pudo actualizar esta grilla.');
         }).always(function () {
@@ -5374,6 +5496,10 @@ $(function () {
 
     $(document).on('click', '[data-drawer-url]', function (event) {
         event.preventDefault();
+        if ($(this).closest('.import-preview-table .import-problem-cell').length) {
+            correctionTrigger = this;
+            $('#appDrawer').attr('aria-labelledby', 'appDrawerTitle');
+        }
         openDrawer({
             url: $(this).data('drawer-url'),
             title: $(this).data('drawer-title') || $(this).text().trim(),
@@ -5476,6 +5602,7 @@ $(function () {
 
         $container.toggleClass('d-none', total <= 0);
         $('[data-import-error-total]').text(total);
+        $('[data-import-error-unit]').text(total === 1 ? 'error detectado' : 'errores detectados');
         $('[data-import-error-fields]').html(fields.map(function (item) {
             return '<span class="import-error-chip">' + escapeHtml(item.label || '') + ' <strong>' + escapeHtml(item.count || 0) + '</strong></span>';
         }).join(''));
@@ -5528,7 +5655,7 @@ $(function () {
                 $table.DataTable().ajax.reload(null, false);
             }
 
-            closeDrawer();
+            closeDrawer(document.querySelector('[data-import-status-alert]'));
             showNotification(payload.valid ? 'success' : 'warning', payload.message || 'Fila guardada y revalidada.');
         }).fail(function (xhr) {
             var payload = xhr.responseJSON || {};
@@ -6139,7 +6266,7 @@ $(function () {
         };
         sendHeartbeat();
         window.setInterval(sendHeartbeat, 25000);
-        if (mode === 'off') {
+        if (mode === 'off' || mode === 'activity') {
             var $plainInstructions = $form.find('[data-assessment-stage="instructions"]');
             var $plainContent = $form.find('[data-evaluation-instrument-content]');
             if ($form.attr('data-evaluation-preview') !== '1' && $form.attr('data-assessment-needs-activation') === '1' && $plainInstructions.length) {
@@ -6183,7 +6310,8 @@ $(function () {
                     });
                 });
             }
-            return;
+            // El modo de actividad conserva los eventos de respuesta, foco y visibilidad.
+            if (mode === 'off') return;
         }
 
         var audioVisualBrowserLog = initAudioVisualBrowserLog($form);
@@ -6329,6 +6457,7 @@ $(function () {
             mediaConsent.on('change.evaluationAudioVisual', function () {
                 runAudioVisualConsentPreflight($form, mediaConsent, mediaStart, mediaStatus[0], mediaBrowserCompatibility);
             });
+            mediaConsent.filter('[data-awaiting-consent-handler]').prop('checked',false).prop('disabled',false).removeAttr('data-awaiting-consent-handler');
             $form.on('click.evaluationAudioVisualPreflightRetry', '[data-audio-visual-preflight-retry]', function () {
                 mediaConsent.prop('checked', true);
                 runAudioVisualConsentPreflight($form, mediaConsent, mediaStart, mediaStatus[0], mediaBrowserCompatibility);
@@ -6397,6 +6526,7 @@ $(function () {
                 getEvidenceId: function () { return mediaEvidenceId; },
                 getChunkUrl: function () { return String($form.data('media-chunk-url') || ''); },
                 getFailureUrl: function () { return mediaFailureUrl; },
+                form: $form[0],
                 onRetry: function (number, attempt, error) { mediaRisk('upload_retry_requested', 'attention', {chunk_number: number, attempt: attempt, reason: error.message || 'network_error'}); }
             });
             var queueChunk = function (blob) { if (!blob || !blob.size) return; if (mediaPendingChunks >= mediaMaxPendingChunks) { mediaRisk('recording_upload_backlog', 'risk', {pending_chunks: mediaPendingChunks, limit: mediaMaxPendingChunks}); var droppedNumber = mediaChunkNumber++; mediaIntegrityFailure = new Error('recording_upload_backlog'); mediaUploadChain = mediaUploadChain.then(function () { return mediaTransport.reportFailure(droppedNumber, mediaIntegrityFailure); }).catch(function (error) { mediaIntegrityFailure = error; }); return; } mediaPendingChunks++; var number = mediaChunkNumber++; mediaUploadChain = mediaUploadChain.then(function () { return mediaTransport.upload(blob, number); }).catch(function (error) { mediaRisk('recording_upload_failed', 'risk', {chunk_number: number, attempts: 3, reason: error.message}); mediaIntegrityFailure = error; return mediaTransport.reportFailure(number, error).catch(function (reportError) { mediaIntegrityFailure = reportError; }); }).then(function () { mediaPendingChunks = Math.max(0, mediaPendingChunks - 1); }); };
@@ -6404,6 +6534,9 @@ $(function () {
                 if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return Promise.reject(new Error('media_unsupported'));
                 var initPayload = new URLSearchParams(); initPayload.set('csrf_token', csrf); initPayload.set('consented', '1');
                 return fetch(String($form.data('media-init-url') || ''), {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json'}, body: initPayload.toString()}).then(function (response) { return response.json().then(function (payload) { if (!response.ok || !payload.ok) throw new Error(payload.reason || 'media_init_failed'); return payload; }); }).then(function (payload) {
+                    return window.AssessmentOutbox ? window.AssessmentOutbox.init($form[0], csrf, payload, initPayload) : payload;
+                }).then(function (payload) {
+                    $form.data('capture-base', payload.outbox ? payload.outbox.firstCapture : 0);
                     mediaEvidenceId = String(payload.evidence_id || '');
                     mediaQualityProfile = String(payload.quality_profile || 'economical');
                     return requestAudioVisualDevices($form);
@@ -6667,16 +6800,17 @@ $(function () {
                 $form.find('button, input, textarea, select').prop('disabled', true);
                 progress.update(8, 'Guardando respuestas…', 'El servidor guardará y verificará todas las respuestas antes de registrar la actividad.', 10);
                 if (screenController && screenController.stopScheduling) screenController.stopScheduling();
-                fetch($form.attr('action') || window.location.href, {method: 'POST', credentials: 'same-origin', headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}, body: answersPayload}).then(function (response) { return response.json().then(function (result) { answersSaved = result.answers_saved === true && result.answers_verified === true; if (!response.ok || !result.ok || !answersSaved || result.activity_recorded !== true) { var error = new Error(result.message || 'answers_save_failed'); error.payload = result; throw error; } return result; }); }).then(function (result) {
+                prioritized($form.attr('action') || window.location.href, {method: 'POST', credentials: 'same-origin', headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}, body: answersPayload}).then(function (response) { return response.json().then(function (result) { answersSaved = result.answers_saved === true && result.answers_verified === true; if (!response.ok || !result.ok || !answersSaved || (continuous && result.result_verified !== true) || result.activity_recorded !== true) { var error = new Error(result.message || 'answers_save_failed'); error.payload = result; throw error; } return result; }); }).then(function (result) {
                     answersSaved = true;
+                    confirmAcademicSave($form);
                     progress.update(34, 'Respuestas guardadas y verificadas', 'El servidor confirmó ' + Number(result.answers_saved_count || 0) + ' respuestas antes de avanzar.', 14);
-                    return new Promise(function (resolve) { window.setTimeout(resolve, 350); }).then(function () {
-                        progress.update(44, 'Registro de actividad confirmado', 'La actividad de cierre se registró después de verificar las respuestas.', 12);
+                    return (continuous ? Promise.resolve() : new Promise(function (resolve) { window.setTimeout(resolve, 350); })).then(function () {
+                        progress.update(44, 'Evaluación guardada', 'Registro de actividad confirmado. Volviendo a Mis Evaluaciones…', 1);
                         return Promise.resolve(startedScreenCapture);
                     }).then(function () {
                         if (!screenController || !screenController.capture || !screenController.flushUploads) throw new Error('screen_capture_controller_missing');
                         if (mediaIntegrityFailure) throw new Error('audio_visual_evidence_incomplete');
-                        progress.update(52, 'Guardando capturas de pantalla…', 'Se envía una captura final y se confirman las que quedaron pendientes.', 12);
+                        if (!continuous) progress.update(52, 'Guardando capturas de pantalla…', 'Se prepara la captura final y se resguardan los datos pendientes.', 12);
                         return screenController && screenController.flushUploads ? screenController.flushUploads() : null;
                     }).then(function () {
                         return screenController && screenController.capture ? screenController.capture('assessment_finished').catch(function (error) { if (!error || error.message !== 'screen_capture_busy') throw error; return screenController.flushUploads().then(function () { return screenController.capture('assessment_finished'); }); }) : null;
@@ -6684,15 +6818,24 @@ $(function () {
                         return screenController && screenController.flushUploads ? screenController.flushUploads().catch(function (error) { mediaRisk('screen_capture_upload_failed', 'risk', {reason: error.message || 'capture_upload_failed', attempts: 3}); mediaIntegrityFailure = error || new Error('screen_capture_upload_failed'); throw mediaIntegrityFailure; }) : null;
                     }).then(function () {
                         if (mediaIntegrityFailure) throw new Error('audio_visual_evidence_incomplete');
-                        progress.update(74, 'Cerrando la grabación de video…', 'Las capturas están confirmadas; esperando el último fragmento del video.', 8);
+                        if (!continuous) progress.update(74, 'Cerrando la grabación de video…', 'Preparando el último fragmento del video.', 8);
                         return mediaRecorder.state === 'inactive' ? Promise.resolve() : new Promise(function (resolve, reject) { var timeout = window.setTimeout(function () { reject(new Error('recorder_stop_timeout')); }, 10000); mediaRecorder.addEventListener('stop', function () { window.clearTimeout(timeout); resolve(); }, {once: true}); try { mediaRecorder.stop(); } catch (error) { window.clearTimeout(timeout); reject(error); } });
                     }).then(function () {
-                        progress.update(84, 'Confirmando fragmentos del video…', 'El video se transmite durante la evaluación; ahora se espera la cola pendiente.', Math.max(5, mediaPendingChunks * 3 + 5));
-                        return Promise.resolve(mediaUploadChain);
+                        if (!continuous) progress.update(84, 'Preparando el envío de video…', 'Guardando los fragmentos pendientes de transmisión.', Math.max(5, mediaPendingChunks * 3 + 5));
+                        return Promise.resolve(mediaUploadChain).then(function () {
+                            var queue = window.AssessmentOutbox && window.AssessmentOutbox.get($form[0]);
+                            return queue && !continuous ? queue.flush() : null;
+                        });
                     }).then(function () {
                         if (mediaIntegrityFailure) throw new Error('audio_visual_evidence_incomplete');
+                        if (continuous) {
+                            return av.get($form[0]).handoff(mediaChunkNumber, Math.max(0, Math.round((Date.now() - mediaStartedAt)/1000))).then(function () {
+                                progress.update(100, 'Evaluación guardada', 'Puedes continuar mientras se envían las evidencias.', 0);
+                                return result;
+                            });
+                        }
                         progress.update(94, 'Finalizando evidencia audiovisual…', 'El servidor verifica las capturas y todos los fragmentos recibidos.', 5);
-                        var payload = new URLSearchParams(); payload.set('csrf_token', csrf); payload.set('evidence_id', mediaEvidenceId); payload.set('duration_seconds', String(Math.max(0, Math.round((Date.now() - mediaStartedAt) / 1000))));
+                        var payload = new URLSearchParams(); payload.set('csrf_token', csrf); payload.set('evidence_id', mediaEvidenceId); payload.set('chunks_total', String(mediaChunkNumber)); payload.set('duration_seconds', String(Math.max(0, Math.round((Date.now() - mediaStartedAt) / 1000))));
                         var requestFinalize = function (attempt) { return fetch(String($form.data('media-finalize-url') || ''), {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'Accept': 'application/json'}, body: payload.toString()}).then(function (response) { return response.json().catch(function () { return {ok: false, reason: 'invalid_finalize_response'}; }).then(function (finalizeResult) { if (!finalizeResult.ok && attempt < 3) return new Promise(function (resolve) { window.setTimeout(resolve, 700 * attempt); }).then(function () { return requestFinalize(attempt + 1); }); if (!finalizeResult.ok) mediaRisk('finalize_failed', 'risk', {reason: finalizeResult.reason || 'finalize_rejected', attempts: 3}); return finalizeResult; }); }).catch(function (error) { if (attempt < 3) return new Promise(function (resolve) { window.setTimeout(resolve, 700 * attempt); }).then(function () { return requestFinalize(attempt + 1); }); mediaRisk('finalize_failed', 'risk', {reason: error.message || 'network_error', attempts: 3}); return {ok: false}; }); };
                         return requestFinalize(1).then(function (finalizeResult) {
                             if (!finalizeResult || finalizeResult.ok !== true) throw new Error((finalizeResult && finalizeResult.reason) || 'audio_visual_finalize_failed');
@@ -6700,7 +6843,7 @@ $(function () {
                             return result;
                         });
                     });
-                }).then(function (result) { $form.data('test-allow-exit', true); if (mediaStream) mediaStream.getTracks().forEach(function (track) { track.stop(); }); if (screenController) screenController.stop(); window.setTimeout(function () { progress.remove(); window.location.href = String($form.attr('data-my-tests-url') || result.redirect_url || '/my-tests'); }, 500); }).catch(function (error) {
+                }).then(function (result) { $form.data('test-allow-exit', true); if (mediaStream) mediaStream.getTracks().forEach(function (track) { track.stop(); }); if (screenController) screenController.stop(); returnToAssignments($form, progress, result.redirect_url); }).catch(function (error) {
                     progress.remove();
                     if (error && error.payload && error.payload.reason === 'activity_persistence_unavailable' && answersSaved) {
                         $form.removeData('evaluation-submission-in-progress');
@@ -6719,6 +6862,12 @@ $(function () {
                         mediaStatus.removeClass('alert-success alert-secondary').addClass('alert-danger').text(evidenceMessage);
                         if (submitStatus.length) submitStatus.removeClass('d-none alert-warning alert-success').addClass('alert-danger').text(evidenceMessage);
                         if (submitStatus.length) submitStatus[0].scrollIntoView({behavior: 'smooth', block: 'center'});
+                        if (continuous && $form.data('av-academic-saved')) {
+                            if (mediaStream) mediaStream.getTracks().forEach(function (track) { track.stop(); });
+                            if (screenController) screenController.stop();
+                            returnToAssignments($form, progress);
+                            return;
+                        }
                         showNotification('error', evidenceMessage);
                         return;
                     }
@@ -6813,4 +6962,11 @@ $(function () {
             .always(function () { $link.prop('disabled', false).removeClass('disabled').attr({'aria-busy': 'false'}).html(originalHtml); $grid.attr({'aria-busy': 'false'}).removeClass('drawer-partial-loading'); });
     });
 
+});
+
+document.addEventListener('reset', function (event) {
+    const dialog = event.target.closest('[data-attempt-reset]');
+    if (!dialog) return;
+    dialog.open = false;
+    dialog.querySelector('summary').focus();
 });

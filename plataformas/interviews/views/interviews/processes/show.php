@@ -59,24 +59,30 @@
     <section class="card content-panel mb-4">
         <h2 class="h5 fw-bold mb-3">Documentos registrados</h2>
         <div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Documento</th><th>Alcance</th><th>Estado</th><th class="text-end">Acción</th></tr></thead><tbody>
-            <?php foreach ($processDocuments as $document): ?><tr><td><?= e((string) $document['original_name']) ?><br><small class="text-muted"><?= e(labelize((string) $document['document_type'])) ?></small></td><td><?= e((string) ($document['candidate_name'] ?? 'General del proceso')) ?></td><td><?= e(labelize((string) $document['processing_status'])) ?></td><td class="text-end"><?php if (!is_company_admin_user()): ?><a class="btn btn-sm btn-outline-secondary" href="<?= e(route_url('interview-document.download', (int) $document['id'])) ?>" target="_blank" rel="noopener">Ver</a><?php else: ?><span class="text-muted small">Solo agenda</span><?php endif; ?></td></tr><?php endforeach; ?>
+            <?php foreach ($processDocuments as $document): ?><tr><td><?= e((string) $document['original_name']) ?><br><small class="text-muted"><?= e(labelize((string) $document['document_type'])) ?></small></td><td><?= e((string) ($document['candidate_name'] ?? 'General del proceso')) ?></td><td><?php if ($document['processing_error'] === InterviewProcessModel::PDF_FAILED): ?>
+                    <span class="text-danger">Extracción fallida tras tres intentos. Documento conservado para revisión.</span>
+                <?php elseif ($document['processing_status'] === 'pending' && str_starts_with((string) $document['processing_error'], 'OCR1:')): ?>
+                    <span>Extracción pendiente. La guía espera el texto.</span>
+                <?php else: ?>
+                    <?= e(labelize((string) $document['processing_status'])) ?>
+                <?php endif; ?></td><td class="text-end"><?php if (!is_company_admin_user()): ?><a class="btn btn-sm btn-outline-secondary" href="<?= e(route_url('interview-document.download', (int) $document['id'])) ?>" target="_blank" rel="noopener">Ver</a><?php else: ?><span class="text-muted small">Solo agenda</span><?php endif; ?></td></tr><?php endforeach; ?>
         </tbody></table></div>
     </section>
 <?php endif; ?>
 
 <section class="card content-panel">
     <div class="table-responsive">
-        <table class="table table-hover align-middle app-table app-data-table" data-export-title="Agenda entrevistas">
+        <table class="table table-hover align-middle app-table app-data-table" data-export-title="Agenda entrevistas" data-interview-agenda data-scroll-label="Agenda de entrevistas" aria-label="Agenda de entrevistas">
             <thead>
                 <tr>
-                    <th>Horario</th>
-                    <th>Postulante</th>
-                    <th>Informe</th>
-                    <th>Antecedentes</th>
-                    <th>Transcripcion</th>
-                    <th>Evaluación</th>
-                    <th>Reporte</th>
-                    <th class="text-end no-sort no-export">Acciones</th>
+                    <th scope="col">Horario</th>
+                    <th scope="col">Postulante</th>
+                    <th scope="col">Informe</th>
+                    <th scope="col">Antecedentes</th>
+                    <th scope="col">Transcripcion</th>
+                    <th scope="col">Evaluación</th>
+                    <th scope="col">Reporte</th>
+                    <th scope="col" class="text-end no-sort no-export">Acciones</th>
                 </tr>
             </thead>
             <tbody>
@@ -95,7 +101,13 @@
                         <td><span class="badge text-bg-secondary"><?= (int) ($appointment['document_count'] ?? 0) ?></span></td>
                         <td><span class="badge text-bg-secondary"><?= e(labelize((string) $appointment['transcript_status'])) ?></span></td>
                         <td><span class="badge text-bg-secondary"><?= (int) ($appointment['evaluations_submitted'] ?? 0) ?> completa(s)</span></td>
-                        <td><span class="badge text-bg-secondary"><?= e(labelize((string) $appointment['final_report_status'])) ?></span></td>
+                        <td><span class="badge text-bg-secondary"><?= e(match ($appointment['final_report_status']) {
+                            'failed' => 'Fallido',
+                            'pending' => 'En cola',
+                            'processing' => 'En proceso',
+                            'ready' => 'Disponible',
+                            default => labelize((string) $appointment['final_report_status']),
+                        }) ?></span></td>
                         <td class="text-end">
                             <?php $currentUserId = (int) (current_user()['id'] ?? 0); $canEnterRoom = !is_company_admin_user() || $currentUserId === (int) ($appointment['moderator_user_id'] ?? 0); ?>
                             <?php if ($canEnterRoom): ?>
@@ -116,11 +128,11 @@
                             <?php if ($canGenerateReport && $reportStatus !== 'ready' && $canRequestManualReport): ?>
                                 <?php $reportAction = route_url('interviews.process-job') . '?sid=' . rawurlencode(secure_url_token((int) $appointment['id'], 'interview_appointment')); ?>
                                 <?php if (in_array($reportStatus, ['pending', 'processing'], true)): ?>
-                                    <span class="badge text-bg-warning d-block mt-2">Informe en proceso</span>
+                                    <span class="badge text-bg-warning d-block mt-2" role="status">Informe en proceso</span>
                                 <?php endif; ?>
                                 <form method="post" class="mt-2" action="<?= e($reportAction) ?>">
                                     <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                                    <button class="btn btn-sm btn-outline-primary w-100" type="submit"><i class="bi bi-file-earmark-text me-1"></i><?= $reportStatus === 'failed' ? 'Reintentar informe' : 'Generar informe ahora' ?></button>
+                                    <button class="btn btn-sm btn-outline-primary w-100" type="submit"><i class="bi bi-file-earmark-text me-1"></i><?= $reportStatus === 'failed' ? 'Reintentar informe' : 'Solicitar informe' ?></button>
                                 </form>
                             <?php endif; ?>
                             <?php if (is_company_admin_user() || has_permission('manage_interview_processes') || has_permission('manage_company_interviews')): ?>
@@ -157,3 +169,4 @@
         </table>
     </div>
 </section>
+<script defer src="<?= e(url('assets/js/interviews/agenda-focus.js') . '?v=' . filemtime(BASE_PATH . '/public/assets/js/interviews/agenda-focus.js')) ?>"></script>

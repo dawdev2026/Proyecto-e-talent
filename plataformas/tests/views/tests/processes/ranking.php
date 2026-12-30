@@ -129,11 +129,11 @@ $rankingHeaders = [
 
     <?php if ($rows): ?>
         <div class="table-responsive">
-            <table class="table table-hover align-middle app-table app-data-table" data-export-title="Ranking Resumen <?= e((string) ($process['name'] ?? 'Proceso')) ?>">
+            <table class="table table-hover align-middle app-table app-data-table" aria-label="Ranking Resumen del proceso" data-scroll-label="Ranking Resumen del proceso" data-export-title="Ranking Resumen <?= e((string) ($process['name'] ?? 'Proceso')) ?>">
                 <thead>
                     <tr>
                         <?php foreach ($rankingHeaders as $header): ?>
-                            <th class="<?= $header === 'Acciones' ? 'no-sort no-export text-end' : '' ?>"><?= e($header) ?></th>
+                            <th scope="col" class="<?= $header === 'Acciones' ? 'no-sort no-export text-end' : '' ?>"><?= e($header) ?></th>
                         <?php endforeach; ?>
                     </tr>
                 </thead>

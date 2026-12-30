@@ -12,10 +12,35 @@ function current_user(): ?array
         return $user;
     }
 
-    $lastLoginSelect = auth_column_exists('users', 'last_login_at') ? 'u.last_login_at' : 'NULL AS last_login_at';
-    $profileHomeSelect = auth_column_exists('role_profiles', 'home_route') ? 'p.home_route AS profile_home_route' : "'dashboard' AS profile_home_route";
+    // En el esquema actual basta una lectura. Consultar metadatos solo si
+    // MySQL detecta una columna ausente en una instalación anterior.
+    try {
+        $stmt = prepare_current_user_query(true, true);
+    } catch (PDOException $error) {
+        if ((int) ($error->errorInfo[1] ?? 0) !== 1054) {
+            throw $error;
+        }
+        $stmt = prepare_current_user_query(
+            auth_column_exists('users', 'last_login_at'),
+            auth_column_exists('role_profiles', 'home_route')
+        );
+    }
+    $stmt->execute([$_SESSION['user_id']]);
+    $user = $stmt->fetch() ?: null;
 
-    $stmt = db()->prepare('
+    if (!$user || (int) $user['is_active'] !== 1) {
+        logout();
+        return null;
+    }
+
+    return $user;
+}
+
+function prepare_current_user_query(bool $hasLastLogin, bool $hasHomeRoute): PDOStatement
+{
+    $lastLoginSelect = $hasLastLogin ? 'u.last_login_at' : 'NULL AS last_login_at';
+    $profileHomeSelect = $hasHomeRoute ? 'p.home_route AS profile_home_route' : "'dashboard' AS profile_home_route";
+    return db()->prepare('
         SELECT u.id, u.name, u.email, u.role, u.profile_id, u.company_id, u.is_active, ' . $lastLoginSelect . ',
                c.name AS company_name,
                c.url_prefix AS company_url_prefix,
@@ -29,15 +54,6 @@ function current_user(): ?array
         WHERE u.id = ?
         LIMIT 1
     ');
-    $stmt->execute([$_SESSION['user_id']]);
-    $user = $stmt->fetch() ?: null;
-
-    if (!$user || (int) $user['is_active'] !== 1) {
-        logout();
-        return null;
-    }
-
-    return $user;
 }
 
 function auth_column_exists(string $table, string $column): bool

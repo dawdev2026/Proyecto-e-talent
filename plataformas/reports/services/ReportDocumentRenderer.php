@@ -126,8 +126,9 @@ final class ReportDocumentRenderer
         $y = 112;
         $page = 1;
 
+        // PostulantSimplePdf::text recibe UTF-8 y lo convierte a WinAnsi al escribir.
         $this->drawPageHeader($pdf, $title, $date);
-        $pdf->text(36, $y, 25, $this->pdfText($title), $this->primary, true);
+        $pdf->text(36, $y, 25, $title, $this->primary, true);
         $y += 35;
         $pdf->line(36, $y, 559, $y, $this->accent, 2);
         $y += 24;
@@ -172,21 +173,21 @@ final class ReportDocumentRenderer
         if ($this->logoPath !== '') {
             $pdf->image($this->logoPath, 36, 22, 42, 42);
         }
-        $pdf->text(86, 50, 17, $this->pdfText($this->brandName), $this->muted, true);
-        $pdf->text(559, 34, 9.5, $this->pdfText('INFORME'), $this->primary, true, 'regular', 'right');
-        $pdf->text(559, 54, 9.5, $this->pdfText($rightText), $this->muted, false, 'regular', 'right');
+        $pdf->text(86, 50, 17, $this->brandName, $this->muted, true);
+        $pdf->text(559, 34, 9.5, 'INFORME', $this->primary, true, 'regular', 'right');
+        $pdf->text(559, 54, 9.5, $rightText, $this->muted, false, 'regular', 'right');
     }
 
     private function drawIdentityCard(PostulantSimplePdf $pdf, float $y, array $candidate, array $process): float
     {
         $height = 83;
         $pdf->roundedBox(36, $y, 523, $height, [255, 255, 255], $this->primary, 1.2);
-        $pdf->text(52, $y + 29, 18, $this->pdfText($this->stringValue($candidate['name'] ?? 'Evaluado')), $this->text, true);
+        $pdf->text(52, $y + 29, 18, $this->stringValue($candidate['name'] ?? 'Evaluado'), $this->text, true);
         $rut = 'RUT: ' . $this->stringValue($candidate['rut'] ?? 'Sin dato');
-        $pdf->text(52, $y + 52, 10.5, $this->pdfText($rut), $this->muted);
+        $pdf->text(52, $y + 52, 10.5, $rut, $this->muted);
         $processName = $this->stringValue($process['name'] ?? $process['code'] ?? 'Proceso');
-        $pdf->text(542, $y + 27, 9, $this->pdfText('PROCESO'), $this->muted, true, 'regular', 'right');
-        $pdf->text(542, $y + 53, 13, $this->pdfText($processName), $this->accent, true, 'regular', 'right');
+        $pdf->text(542, $y + 27, 9, 'PROCESO', $this->muted, true, 'regular', 'right');
+        $pdf->text(542, $y + 53, 13, $processName, $this->accent, true, 'regular', 'right');
         return $y + $height + 24;
     }
 
@@ -269,18 +270,18 @@ final class ReportDocumentRenderer
     {
         $type = $block['type'] ?? '';
         if ($type === 'heading') {
-            $pdf->text(36, $y + 16, 13, $this->pdfText((string) $block['text']), $this->primary, true);
+            $pdf->text(36, $y + 16, 13, (string) $block['text'], $this->primary, true);
             $pdf->line(36, $y + 24, 205, $y + 24, $this->primary, 1.2);
             return $y + 38;
         }
         if ($type === 'subheading') {
-            $pdf->text(42, $y + 17, 11.5, $this->pdfText((string) $block['text']), $this->text, true);
+            $pdf->text(42, $y + 17, 11.5, (string) $block['text'], $this->text, true);
             return $y + 27;
         }
         if ($type === 'kv') {
             $pdf->roundedBox(36, $y, 523, 27, [255, 255, 255], $this->border, 0.7);
-            $pdf->text(49, $y + 18, 9.5, $this->pdfText((string) $block['label']), $this->muted, true);
-            $pdf->text(210, $y + 18, 9.5, $this->pdfText((string) $block['value']), $this->text);
+            $pdf->text(49, $y + 18, 9.5, (string) $block['label'], $this->muted, true);
+            $pdf->text(210, $y + 18, 9.5, (string) $block['value'], $this->text);
             return $y + 34;
         }
         if ($type === 'metric') {
@@ -292,7 +293,7 @@ final class ReportDocumentRenderer
             $pdf->roundedBox(36, $y, 523, $height, $this->light, $this->border, 0.7);
             $itemY = $y + 17;
             foreach ($items as $item) {
-                $pdf->text(50, $itemY, 9.5, $this->pdfText('• ' . $item), $this->text);
+                $pdf->text(50, $itemY, 9.5, '• ' . $item, $this->text);
                 $itemY += 17;
             }
             return $y + $height + 7;
@@ -304,7 +305,7 @@ final class ReportDocumentRenderer
         $pdf->roundedBox(40, $y, 519, $height, $this->light, $this->light, 0.5);
         $lineY = $y + 17;
         foreach ($lines as $line) {
-            $pdf->text(55, $lineY, 9.5, $this->pdfText($line), $this->text);
+            $pdf->text(55, $lineY, 9.5, $line, $this->text);
             $lineY += 13;
         }
         return $y + $height + 9;
@@ -344,8 +345,8 @@ final class ReportDocumentRenderer
         $value = max(0.0, min(100.0, (float) ($metric['value'] ?? 0)));
         $pdf->roundedBox($x, $y, $width, 82, [255, 255, 255], $this->border, 0.8);
         $label = $this->truncateText((string) ($metric['label'] ?? 'Indicador'), 27);
-        $pdf->text($x + 10, $y + 19, 8.5, $this->pdfText($label), $this->muted, true);
-        $pdf->text($x + 10, $y + 43, 18, $this->pdfText((string) ($metric['display'] ?? $value)), $this->primary, true);
+        $pdf->text($x + 10, $y + 19, 8.5, $label, $this->muted, true);
+        $pdf->text($x + 10, $y + 43, 18, (string) ($metric['display'] ?? $value), $this->primary, true);
         $barX = $x + 10;
         $barY = $y + 59;
         $barWidth = $width - 20;
@@ -364,8 +365,8 @@ final class ReportDocumentRenderer
     private function drawPageFooter(PostulantSimplePdf $pdf, int $page): void
     {
         $pdf->line(36, 803, 559, 803, $this->border, 0.7);
-        $pdf->text(36, 820, 8, $this->pdfText($this->brandName . ' | Informe generado por la plataforma'), $this->muted);
-        $pdf->text(559, 820, 8, $this->pdfText('Página ' . $page), $this->muted, false, 'regular', 'right');
+        $pdf->text(36, 820, 8, $this->brandName . ' | Informe generado por la plataforma', $this->muted);
+        $pdf->text(559, 820, 8, 'Página ' . $page, $this->muted, false, 'regular', 'right');
     }
 
     private function renderSections(array $sections, array $execution): array
@@ -518,16 +519,6 @@ final class ReportDocumentRenderer
 
         $wrapped = wordwrap($text, $width, "\n", true);
         return $wrapped === '' ? [] : explode("\n", $wrapped);
-    }
-
-    private function pdfText(string $value): string
-    {
-        $converted = iconv('UTF-8', 'Windows-1252//TRANSLIT//IGNORE', $value);
-        if ($converted !== false) {
-            return $converted;
-        }
-
-        return preg_replace('/[^\x20-\x7E]/', '', $value) ?? $value;
     }
 
     private function humanizeTitle(string $value): string

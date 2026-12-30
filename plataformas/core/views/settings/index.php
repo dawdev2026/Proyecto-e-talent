@@ -195,12 +195,8 @@ $facialActive = $settingsTab === 'facial';
             <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
             <input type="hidden" name="section" value="operational">
             <div class="col-12">
-                <h2 class="h5 fw-bold mb-1">Retención y almacenamiento audiovisual</h2>
-                <p class="text-muted mb-0">Define los límites operativos de las evidencias de evaluaciones supervisadas.</p>
-            </div>
-            <div class="col-12 col-lg-4">
-                <label class="form-label" for="test_evidence_retention_days">Retención (días)</label>
-                <input id="test_evidence_retention_days" class="form-control" type="number" min="1" max="3650" name="test_evidence_retention_days" value="<?= (int) ($operationalSettings['test_evidence_retention_days'] ?? 365) ?>" required>
+                <h2 class="h5 fw-bold mb-1">Almacenamiento audiovisual</h2>
+                <p class="mb-0">Los videos y las capturas recibidos no se eliminan por antigüedad. Su eliminación requiere una acción administrativa confirmada e irreversible.</p>
             </div>
             <div class="col-12 col-lg-4">
                 <label class="form-label" for="test_evidence_max_size_mb">Tamaño máximo por evidencia (MB)</label>

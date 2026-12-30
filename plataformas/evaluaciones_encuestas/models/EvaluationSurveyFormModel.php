@@ -131,6 +131,34 @@ final class EvaluationSurveyFormModel
     public function questionsForForm(int $id, bool $activeOnly = false): array
     {
         $rows = $this->db->fetchAll('SELECT * FROM evaluation_survey_questions WHERE form_id=? ' . ($activeOnly ? 'AND is_active=1 ' : '') . 'ORDER BY sort_order,id', [$id]);
+        return $this->attachQuestionDetails($rows, true);
+    }
+
+    /** El cierre usa la selección original, incluso si hay preguntas desactivadas. */
+    public function questionsForScoring(int $formId, array $questionIds): array
+    {
+        $byId = [];
+        foreach (array_chunk($questionIds, 500) as $batch) {
+            $marks = implode(',', array_fill(0, count($batch), '?'));
+            $rows = $this->db->fetchAll(
+                "SELECT id, question_type FROM evaluation_survey_questions WHERE form_id = ? AND id IN ($marks)",
+                array_merge([$formId], $batch)
+            );
+            foreach ($this->attachQuestionDetails($rows, false) as $row) {
+                $byId[(int) $row['id']] = $row;
+            }
+        }
+        $ordered = [];
+        foreach ($questionIds as $id) {
+            if (isset($byId[$id])) {
+                $ordered[] = $byId[$id];
+            }
+        }
+        return $ordered;
+    }
+
+    private function attachQuestionDetails(array $rows, bool $includeMedia): array
+    {
         if (!$rows) {
             return [];
         }
@@ -144,7 +172,11 @@ final class EvaluationSurveyFormModel
             $optionsByQuestion[(int) $option['question_id']][] = $option;
         }
         $mediaByQuestion = [];
-        if ($this->db->fetch('SHOW TABLES LIKE "evaluation_survey_question_media"')) foreach ($this->db->fetchAll('SELECT * FROM evaluation_survey_question_media WHERE question_id IN (' . $placeholders . ') ORDER BY question_id,sort_order,id', $questionIds) as $media) $mediaByQuestion[(int) $media['question_id']][] = $media;
+        if ($includeMedia && $this->db->fetch('SHOW TABLES LIKE "evaluation_survey_question_media"')) {
+            foreach ($this->db->fetchAll('SELECT * FROM evaluation_survey_question_media WHERE question_id IN (' . $placeholders . ') ORDER BY question_id,sort_order,id', $questionIds) as $media) {
+                $mediaByQuestion[(int) $media['question_id']][] = $media;
+            }
+        }
         foreach ($rows as &$row) {
             $row['options'] = $optionsByQuestion[(int) $row['id']] ?? [];
             $row['media'] = $mediaByQuestion[(int) $row['id']] ?? [];

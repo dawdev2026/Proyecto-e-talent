@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
@@ -37,9 +38,8 @@ function download_xlsx_workbook(string $filename, array $sheets, string $title =
         $rows = array_values($sheetData['rows'] ?? []);
         foreach ($rows as $rowIndex => $row) {
             foreach (array_values($row) as $columnIndex => $value) {
-                $sheet->setCellValueExplicitByColumnAndRow(
-                    $columnIndex + 1,
-                    $rowIndex + 1,
+                $sheet->setCellValueExplicit(
+                    Coordinate::stringFromColumnIndex($columnIndex + 1) . ($rowIndex + 1),
                     (string) $value,
                     DataType::TYPE_STRING
                 );
@@ -49,22 +49,23 @@ function download_xlsx_workbook(string $filename, array $sheets, string $title =
         if ($rows) {
             $lastColumn = max(array_map(static fn(array $row): int => count($row), $rows));
             $lastRow = count($rows);
-            $sheet->getStyleByColumnAndRow(1, 1, $lastColumn, 1)->getFont()->setBold(true);
-            $sheet->getStyleByColumnAndRow(1, 1, $lastColumn, 1)->getFill()
+            $endColumn = Coordinate::stringFromColumnIndex(max(1, $lastColumn));
+            $sheet->getStyle('A1:' . $endColumn . '1')->getFont()->setBold(true);
+            $sheet->getStyle('A1:' . $endColumn . '1')->getFill()
                 ->setFillType(Fill::FILL_SOLID)
                 ->getStartColor()->setARGB('FFE8F0FE');
-            $sheet->setAutoFilterByColumnAndRow(1, 1, $lastColumn, max(1, $lastRow));
+            $sheet->setAutoFilter('A1:' . $endColumn . $lastRow);
             $sheet->freezePane('A2');
             for ($column = 1; $column <= $lastColumn; $column++) {
                 $width = (array) ($sheetData['columnWidths'] ?? []);
                 if (isset($width[$column - 1]) && is_numeric($width[$column - 1])) {
-                    $sheet->getColumnDimensionByColumn($column)->setWidth((float) $width[$column - 1]);
+                    $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($column))->setWidth((float) $width[$column - 1]);
                 } else {
-                    $sheet->getColumnDimensionByColumn($column)->setAutoSize(true);
+                    $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($column))->setAutoSize(true);
                 }
             }
             if (!empty($sheetData['wrapText'])) {
-                $sheet->getStyleByColumnAndRow(1, 1, $lastColumn, $lastRow)->getAlignment()->setWrapText(true);
+                $sheet->getStyle('A1:' . $endColumn . $lastRow)->getAlignment()->setWrapText(true);
             }
         }
 
@@ -99,7 +100,9 @@ function xlsx_safe_sheet_title(string $title, array &$usedTitles): string
     $candidate = $base;
     $suffix = 2;
 
-    while (isset($usedTitles[$candidate])) {
+    // Excel names are case-insensitive; retain the original used-title keys.
+    $foldedTitles = array_fill_keys(array_map(static fn($used): string => mb_strtolower((string) $used, 'UTF-8'), array_keys($usedTitles)), true);
+    while (isset($foldedTitles[mb_strtolower($candidate, 'UTF-8')])) {
         $tail = ' ' . $suffix;
         $candidate = mb_substr($base, 0, 31 - strlen($tail)) . $tail;
         $suffix++;

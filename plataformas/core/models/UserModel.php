@@ -480,7 +480,7 @@ final class UserModel
         return $this->upsertRequesterFromImport($data);
     }
 
-    public function importRequesters(array $rows, array $fields): array
+    public function importRequesters(iterable $rows, array $fields): array
     {
         return $this->db->transaction(function () use ($rows, $fields): array {
             $created = 0;
@@ -563,7 +563,10 @@ final class UserModel
                 }
 
                 $this->saveImportFieldValues($upsertFieldValue, $userId, $fields, $row['field_values']);
-                $userIds[] = $userId;
+                // Mantener la respuesta histórica de los consumidores con un arreglo.
+                if (is_array($rows)) {
+                    $userIds[] = $userId;
+                }
             }
 
             return [
@@ -599,7 +602,7 @@ final class UserModel
         }
     }
 
-    public function importUsers(array $rows, array $fields): array
+    public function importUsers(iterable $rows, array $fields): array
     {
         return $this->importRequesters($rows, $fields);
     }

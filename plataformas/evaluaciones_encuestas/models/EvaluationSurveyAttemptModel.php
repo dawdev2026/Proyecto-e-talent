@@ -594,9 +594,39 @@ final class EvaluationSurveyAttemptModel
         return $this->questionsForAttempt($form, $attemptId);
     }
 
-    public function saveDraft(int $attemptId, array $questions, array $answers): void
+    public function submissionQuestions(array $form, array $attempt): array
     {
-        $this->db->transaction(function (Database $db) use ($attemptId, $questions, $answers): void {
+        $snapshot = json_decode((string) ($attempt['question_set_json'] ?? ''), true);
+        $ids = is_array($snapshot) ? array_filter(array_map('intval', $snapshot), static fn(int $id): bool => $id > 0) : [];
+        if (!$ids) {
+            return $this->questionsForAttempt($form, (int) $attempt['id']);
+        }
+        return (new EvaluationSurveyFormModel($this->db))->questionsForScoring((int) $form['id'], $ids);
+    }
+
+    public function draftQuestions(array $form, array $attempt, array $answers): array
+    {
+        $snapshot = json_decode((string) ($attempt['question_set_json'] ?? ''), true);
+        if (!is_array($snapshot) || !$snapshot) {
+            return $this->questionsForAttempt($form, (int) $attempt['id']);
+        }
+        // La selección original incluye preguntas desactivadas después del inicio.
+        // Comprobar pertenencia al formulario sin cargar opciones ni respuestas.
+        $ids = array_intersect(array_map('intval', $snapshot), array_keys($answers));
+        $rows = [];
+        foreach (array_chunk($ids, 100) as $batch) {
+            $marks = implode(',', array_fill(0, count($batch), '?'));
+            $rows = array_merge($rows, $this->db->fetchAll(
+                "SELECT id FROM evaluation_survey_questions WHERE form_id = ? AND id IN ($marks)",
+                array_merge([(int) $form['id']], $batch)
+            ));
+        }
+        return $rows;
+    }
+
+    public function saveDraft(int $attemptId, array $questions, array $answers): bool
+    {
+        return $this->db->retryableTransaction(function (Database $db) use ($attemptId, $questions, $answers): bool {
             // Serialize drafts with final submission for this attempt only. A
             // stale draft must never overwrite a completed attempt.
             $attempt = $db->fetch(
@@ -604,7 +634,7 @@ final class EvaluationSurveyAttemptModel
                 [$attemptId]
             );
             if (!$attempt || (string) ($attempt['status'] ?? '') !== 'in_progress') {
-                return;
+                return false;
             }
 
             $rows = [];
@@ -615,16 +645,10 @@ final class EvaluationSurveyAttemptModel
                 }
 
                 $answer = $this->answerValue($answers[$questionId]);
-                $rows[] = [$attemptId, $questionId, $answer !== '' ? $answer : null];
+                $rows[$questionId] = [$answer !== '' ? $answer : null, null];
             }
-            foreach (array_chunk($rows, 500) as $chunk) {
-                $params = [];
-                foreach ($chunk as $row) array_push($params, ...$row);
-                $db->execute(
-                    'INSERT INTO evaluation_survey_answers (attempt_id, question_id, answer_value, score_value) VALUES ' . implode(', ', array_fill(0, count($chunk), '(?, ?, ?, NULL)')) . ' ON DUPLICATE KEY UPDATE answer_value = VALUES(answer_value), score_value = NULL',
-                    $params
-                );
-            }
+            AssessmentAnswerWriter::evaluations($db, $attemptId, $rows);
+            return true;
         });
     }
 
@@ -633,10 +657,9 @@ final class EvaluationSurveyAttemptModel
         $status = in_array($status, ['completed', 'expired'], true) ? $status : 'completed';
         $formType = (string) ($form['form_type'] ?? 'assessment');
         $maxScore = max(1, (float) ($form['max_score'] ?? 100));
-        $earned = 0.0;
-        $possible = 0.0;
-
-        return $this->db->transaction(function (Database $db) use ($form, $attempt, $questions, $answers, $status, $formType, $maxScore, &$earned, &$possible): array {
+        return $this->db->retryableTransaction(function (Database $db) use ($attempt, $questions, $answers, $status, $formType, $maxScore, $form): array {
+            $earned = 0.0;
+            $possible = 0.0;
             // The same row lock used by saveDraft() makes the final submission
             // the serialization point for all writes belonging to this attempt.
             $lockedAttempt = $db->fetch(
@@ -652,12 +675,16 @@ final class EvaluationSurveyAttemptModel
                 return $this->findAttempt((int) $attempt['id']) ?: $attempt;
             }
 
+            // Solo una entrega parcial necesita recuperar respuestas de borradores.
+            $saved = array_diff_key(array_column($questions, null, 'id'), $answers)
+                ? $this->answersForAttempt((int) $attempt['id'])
+                : [];
             $answerRows = [];
             foreach ($questions as $question) {
                 $questionId = (int) $question['id'];
                 $answer = array_key_exists($questionId, $answers)
                     ? $this->answerValue($answers[$questionId])
-                    : trim((string) ($question['answer_value'] ?? ''));
+                    : trim((string) ($saved[$questionId]['answer_value'] ?? ''));
                 $score = null;
 
                 if ($formType === 'assessment') {
@@ -669,22 +696,15 @@ final class EvaluationSurveyAttemptModel
                     $earned += $score > 0 ? 1.0 : 0.0;
                 }
 
-                $answerRows[] = [(int) $attempt['id'], $questionId, $answer !== '' ? $answer : null, $score];
+                $answerRows[$questionId] = [$answer !== '' ? $answer : null, $score];
             }
-            foreach (array_chunk($answerRows, 500) as $chunk) {
-                $params = [];
-                foreach ($chunk as $row) array_push($params, ...$row);
-                $db->execute(
-                    'INSERT INTO evaluation_survey_answers (attempt_id, question_id, answer_value, score_value) VALUES ' . implode(', ', array_fill(0, count($chunk), '(?, ?, ?, ?)')) . ' ON DUPLICATE KEY UPDATE answer_value = VALUES(answer_value), score_value = VALUES(score_value)',
-                    $params
-                );
-            }
+            AssessmentAnswerWriter::evaluations($db, (int) $attempt['id'], $answerRows);
 
             $finalScore = null;
             $passed = null;
             if ($formType === 'assessment') {
                 $finalScore = $possible > 0 ? round(($earned / $possible) * $maxScore, 2) : 0.0;
-                $passingScore = $form['passing_score'] !== null ? (float) $form['passing_score'] : null;
+                $passingScore = isset($form['passing_score']) ? (float) $form['passing_score'] : null;
                 $passed = $passingScore !== null ? ($finalScore >= $passingScore ? 1 : 0) : null;
             }
 
@@ -785,6 +805,17 @@ final class EvaluationSurveyAttemptModel
         }
 
         return max(0, strtotime((string) $attempt['expires_at']) - time());
+    }
+
+    public function countAnsweredValues(array $answers): int
+    {
+        $count = 0;
+        foreach ($answers as $answer) {
+            if ($this->answerValue($answer) !== '') {
+                ++$count;
+            }
+        }
+        return $count;
     }
 
     private function answerValue($raw): string

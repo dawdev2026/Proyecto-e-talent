@@ -168,13 +168,18 @@ final class EvaluationSurveyAiService
             if (!is_array($current)) return;
             $text = $this->normalizeComparableText((string) ($current['question_text'] ?? ''));
             $options = [];
+            $letters = [];
             foreach ((array) ($current['options'] ?? []) as $option) {
                 $label = $this->normalizeComparableText((string) ($option['label'] ?? ''));
-                if ($label !== '') $options[] = ['label' => $label, 'value' => $label, 'score' => 0];
+                if ($label !== '') {
+                    $options[] = ['label' => $label, 'value' => $label, 'score' => 0];
+                    $letters[] = strtoupper((string) ($option['letter'] ?? ''));
+                }
             }
             if ($text !== '' && count($options) >= 2) {
                 $correctLetter = strtoupper((string) ($current['correct_letter'] ?? ''));
-                if ($correctLetter !== '' && ord($correctLetter) >= ord('A') && ord($correctLetter) <= ord('A') + count($options) - 1) $options[ord($correctLetter) - ord('A')]['score'] = 1;
+                $matching = $correctLetter === '' ? [] : array_keys($letters, $correctLetter, true);
+                if (count($matching) === 1) $options[$matching[0]]['score'] = 1;
                 $questions[] = ['question_text' => $text, 'question_type' => 'single_choice', 'is_required' => 1, 'points' => 1, 'source_pages' => array_values(array_unique(array_map('intval', (array) ($current['source_pages'] ?? [$current['page'] ?? 1])))), 'evidence' => mb_substr($text, 0, 250), 'options' => $options];
             }
             $current = null; $currentOption = null;
@@ -182,12 +187,15 @@ final class EvaluationSurveyAiService
         foreach (preg_split('/\R/u', $source) ?: [] as $rawLine) {
             $line = trim((string) $rawLine);
             if ($line === '') continue;
-            if (preg_match('/^\[PÁGINA\s+(\d+)\]$/u', $line, $match)) { $page = max(1, min($pageCount, (int) $match[1])); if (is_array($current)) $current['source_pages'][] = $page; continue; }
-            if (preg_match('/^(?:ALTERNATIVA|RESPUESTA)\s+CORRECTA\s*[:=\-]?\s*([A-H])\b/iu', $line, $match)) { if (is_array($current)) $current['correct_letter'] = strtoupper($match[1]); continue; }
+            if (preg_match('/^\[PÁGINA\s+(\d+)\]$/u', $line, $match)) { $page = max(1, min($pageCount, (int) $match[1])); continue; }
+            if (preg_match('/^(?:ALTERNATIVA|RESPUESTA)\s+CORRECTA\s*[:=\-]?\s*([A-H])\b/iu', $line, $match)) { if (is_array($current)) { $current['correct_letter'] = strtoupper($match[1]); $current['source_pages'][] = $page; } continue; }
             if (preg_match('/^(\d{1,3})[\.)\:\-]\s*(\S.*)$/u', $line, $match)) { $flush(); $current = ['question_text' => $match[2], 'options' => [], 'page' => $page, 'source_pages' => [$page]]; $currentOption = null; continue; }
-            if (preg_match('/^([A-Ha-h])[\.)]\s*(\S.*)$/u', $line, $match)) { if (!is_array($current)) continue; $current['options'][] = ['label' => $match[2]]; $currentOption = count($current['options']) - 1; continue; }
-            if (is_array($current) && $currentOption !== null) $current['options'][$currentOption]['label'] .= ' ' . $line;
-            elseif (is_array($current)) $current['question_text'] .= ' ' . $line;
+            if (preg_match('/^([A-Ha-h])[\.)]\s*(\S.*)$/u', $line, $match)) { if (!is_array($current)) continue; $current['source_pages'][] = $page; $current['options'][] = ['letter' => strtoupper($match[1]), 'label' => $match[2]]; $currentOption = count($current['options']) - 1; continue; }
+            if (is_array($current)) {
+                $current['source_pages'][] = $page;
+                if ($currentOption !== null) $current['options'][$currentOption]['label'] .= ' ' . $line;
+                else $current['question_text'] .= ' ' . $line;
+            }
         }
         $flush();
         if (!$questions) return ['ok' => false, 'message' => 'No se pudieron identificar preguntas y alternativas completas. Carga un PDF válido con texto seleccionable y una estructura de preguntas legible.'];
@@ -288,13 +296,16 @@ final class EvaluationSurveyAiService
 
     private function applyHighlightedAnswers(array $questions, array $highlightedChoices): array
     {
+        $usedHighlights = [];
         foreach ($questions as $questionIndex => &$question) {
             $type = (string) ($question['question_type'] ?? '');
             if (!in_array($type, ['single_choice', 'multiple_choice', 'true_false'], true)) continue;
             $pages = array_map('intval', (array) ($question['source_pages'] ?? []));
             $anchoredScores = [];
             $unanchoredScores = [];
-            foreach ($highlightedChoices as $choice) {
+            $anchoredSources = [];
+            $unanchoredSources = [];
+            foreach ($highlightedChoices as $choiceIndex => $choice) {
                 if (!array_intersect($pages, [(int) ($choice['page'] ?? 0)])) continue;
                 $letterIndex = $this->choiceLetterIndex((string) ($choice['letter'] ?? ''));
                 foreach ((array) ($question['options'] ?? []) as $optionIndex => $option) {
@@ -303,8 +314,16 @@ final class EvaluationSurveyAiService
                     $highlightText = (string) ($choice['text'] ?? '');
                     $score = $this->highlightMatchScore($optionText, $highlightText);
                     if ($score > 0) {
-                        if ($letterIndex !== null) $anchoredScores[(string) $optionIndex] = max($anchoredScores[(string) $optionIndex] ?? 0, $score);
-                        else $unanchoredScores[(string) $optionIndex] = max($unanchoredScores[(string) $optionIndex] ?? 0, $score);
+                        $key = (string) $optionIndex;
+                        if ($letterIndex !== null) {
+                            if ($score > ($anchoredScores[$key] ?? 0)) $anchoredSources[$key] = [];
+                            if ($score >= ($anchoredScores[$key] ?? 0)) $anchoredSources[$key][] = $choiceIndex;
+                            $anchoredScores[$key] = max($anchoredScores[$key] ?? 0, $score);
+                        } else {
+                            if ($score > ($unanchoredScores[$key] ?? 0)) $unanchoredSources[$key] = [];
+                            if ($score >= ($unanchoredScores[$key] ?? 0)) $unanchoredSources[$key][] = $choiceIndex;
+                            $unanchoredScores[$key] = max($unanchoredScores[$key] ?? 0, $score);
+                        }
                     }
                 }
             }
@@ -316,6 +335,13 @@ final class EvaluationSurveyAiService
                 return ['ok' => false, 'message' => 'La pregunta ' . ((int) $questionIndex + 1) . ' tiene más de una alternativa destacada compatible. No se asignó una respuesta automáticamente.'];
             }
             if (!$matches) continue;
+            $matchSources = $anchoredScores ? $anchoredSources : $unanchoredSources;
+            foreach (($matchSources[$matches[0]] ?? []) as $choiceIndex) {
+                if (isset($usedHighlights[$choiceIndex])) {
+                    return ['ok' => false, 'message' => 'Un mismo resaltado coincide con más de una pregunta. Revísalo manualmente antes de asignar respuestas.'];
+                }
+            }
+            foreach (($matchSources[$matches[0]] ?? []) as $choiceIndex) $usedHighlights[$choiceIndex] = true;
             $positive = [];
             foreach ((array) ($question['options'] ?? []) as $optionIndex => $option) if ((float) ($option['score'] ?? 0) > 0) $positive[] = (string) $optionIndex;
             if ($positive && $positive !== $matches) {
@@ -442,7 +468,7 @@ final class EvaluationSurveyAiService
             foreach ((array) ($question['options'] ?? []) as $option) {
                 if ((float) ($option['score'] ?? 0) > 0) $correct++;
             }
-            $valid = $type === 'single_choice' ? $correct === 1 : $correct >= 1;
+            $valid = in_array($type, ['single_choice', 'true_false'], true) ? $correct === 1 : $correct >= 1;
             if (!$valid) {
                 return ['ok' => false, 'message' => 'No se pudo identificar una respuesta correcta válida en la pregunta ' . $number . '. Marca o indica la alternativa correcta en el PDF y vuelve a intentarlo.'];
             }
@@ -487,7 +513,7 @@ final class EvaluationSurveyAiService
         $ch = curl_init(rtrim((string) $config['base_url'], '/') . '/responses');
         $timeout = max(60, min(120, (int) ($config['timeout_seconds'] ?? 60)));
         curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $config['api_key'], 'Content-Type: application/json'], CURLOPT_POSTFIELDS => $payload, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => $timeout, CURLOPT_SSL_VERIFYPEER => true]);
-        $raw = curl_exec($ch); $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE); $error = curl_error($ch); curl_close($ch);
+        $raw = curl_exec($ch); $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE); $error = curl_error($ch); unset($ch);
         $decoded = is_string($raw) ? json_decode($raw, true) : null; $text = is_array($decoded) ? (string) ($decoded['output_text'] ?? '') : '';
         if ($text === '' && is_array($decoded)) foreach (($decoded['output'] ?? []) as $item) foreach (($item['content'] ?? []) as $content) if (!empty($content['text'])) $text = (string) $content['text'];
         if ($http >= 200 && $http < 300 && trim($text) !== '') {

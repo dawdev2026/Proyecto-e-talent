@@ -9,7 +9,10 @@ defined('PLATAFORMAS_PATH') || define('PLATAFORMAS_PATH', BASE_PATH . '/platafor
 defined('PUBLIC_PATH') || define('PUBLIC_PATH', BASE_PATH . '/public');
 defined('TMP_PATH') || define('TMP_PATH', BASE_PATH . '/tmp');
 
-if (is_file(SISTEMA_PATH . '/vendor/autoload.php')) {
+// El volumen de desarrollo puede conservar las dependencias de PHP 7.4.
+if (PHP_VERSION_ID >= 80600 && getenv('APP_ENV') === 'local' && is_file('/opt/etalent/sistema/vendor/autoload.php')) {
+    require_once '/opt/etalent/sistema/vendor/autoload.php';
+} elseif (is_file(SISTEMA_PATH . '/vendor/autoload.php')) {
     require_once SISTEMA_PATH . '/vendor/autoload.php';
 }
 
@@ -42,6 +45,16 @@ require_once PLATAFORMAS_PATH . '/core/models/ClientAdminInsightsModel.php';
 require_once PLATAFORMAS_PATH . '/core/services/VisualPresetAnalyzer.php';
 require_once PLATAFORMAS_PATH . '/core/services/FacialRecognitionService.php';
 require_once PLATAFORMAS_PATH . '/core/services/ProcessPrerequisiteService.php';
+require_once PLATAFORMAS_PATH . '/core/services/AssessmentAnswerWriter.php';
+require_once PLATAFORMAS_PATH . '/core/services/AssessmentMediaLock.php';
+require_once PLATAFORMAS_PATH . '/core/services/AssessmentLinks.php';
+require_once PLATAFORMAS_PATH . '/core/services/ProgressiveMedia.php';
+require_once PLATAFORMAS_PATH . '/core/services/AttemptMediaKey.php';
+require_once PLATAFORMAS_PATH . '/core/services/AttemptResetStorage.php';
+require_once PLATAFORMAS_PATH . '/core/services/JointRemoval.php';
+require_once PLATAFORMAS_PATH . '/core/services/MediaContinuity.php';
+require_once PLATAFORMAS_PATH . '/core/services/PendingMediaChunk.php';
+require_once PLATAFORMAS_PATH . '/core/services/MediaProcessingQueue.php';
 require_once PLATAFORMAS_PATH . '/core/services/MailService.php';
 require_once PLATAFORMAS_PATH . '/core/services/CompanyDeletionService.php';
 require_once PLATAFORMAS_PATH . '/core/services/TestUserCleanupService.php';

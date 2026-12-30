@@ -4,6 +4,24 @@ declare(strict_types=1);
 final class ProgressRankingSummaryService
 {
     public const SHEET_TITLE = 'Ranking Resumen';
+    private static ?object $missingMarker = null;
+
+    /** Solo para instrumentos seleccionados sin una sesión utilizable. */
+    public static function missingSession(int $userId, array $user, int $instrumentId, array $instrument): array
+    {
+        return [
+            'id' => 0,
+            'user_id' => $userId,
+            'user_rut' => (string) ($user['rut'] ?? ''),
+            'user_name' => (string) ($user['name'] ?? ''),
+            'instrument_id' => $instrumentId,
+            'instrument_name' => (string) ($instrument['name'] ?? ''),
+            'instrument_code' => (string) ($instrument['code'] ?? ''),
+            'status' => 'missing',
+            // La identidad del objeto no se puede reconstruir a partir de campos de entrada.
+            '_ranking_marker' => self::$missingMarker ??= new stdClass(),
+        ];
+    }
 
     public function build(array $sessions, callable $summaryResolver, ?array $config = null): array
     {
@@ -20,7 +38,20 @@ final class ProgressRankingSummaryService
                 continue;
             }
 
-            $summary = $summaryResolver((int) $session['id'], $session);
+            $rawSessionId = $session['id'] ?? null;
+            if ($rawSessionId === 0 && ($session['status'] ?? null) === 'missing'
+                && self::$missingMarker !== null && ($session['_ranking_marker'] ?? null) === self::$missingMarker) {
+                // Conservar al participante para que reciba el aviso de datos insuficientes.
+                $summary = [];
+            } else {
+                $sessionId = (is_int($rawSessionId) || is_string($rawSessionId))
+                    ? filter_var($rawSessionId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+                    : false;
+                if ($sessionId === false) {
+                    throw new InvalidArgumentException('La sesión del ranking no tiene un identificador válido.');
+                }
+                $summary = $summaryResolver($sessionId, $session);
+            }
             $person = $people[$rut] ?? [
                 'rut' => $rut,
                 'name' => (string) ($session['user_name'] ?? ''),
@@ -828,6 +859,9 @@ final class ProgressRankingSummaryService
 
     private function normalize(string $value): string
     {
+        if (!mb_check_encoding($value, 'UTF-8')) {
+            throw new InvalidArgumentException('El texto del ranking contiene una codificación UTF-8 inválida.');
+        }
         $value = iconv('UTF-8', 'ASCII//TRANSLIT', $value) ?: $value;
         return trim(strtolower(preg_replace('/\\s+/', ' ', $value) ?? $value));
     }

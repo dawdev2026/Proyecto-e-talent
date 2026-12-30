@@ -1,3 +1,15 @@
+<?php if (MediaContinuity::enabled() && ($_GET['media_only']??'')==='1'): ?>
+    <?php if (($extension = MediaContinuity::extensionView(false,(int)$attempt['id']))): ?>
+        <?php
+        $extension['processLabel'] = (string) ($attempt['process_name'] ?? '');
+        $extension['activityLabel'] = (string) ($attempt['form_title'] ?? '');
+        require SISTEMA_PATH . '/layouts/media-extension.php';
+        ?>
+    <?php else: ?>
+        <p role="status">No hay una prórroga disponible para esta actividad.</p>
+    <?php endif; ?>
+    <?php return; ?>
+<?php endif; ?>
 <?php
 $isAssessment = ($form['form_type'] ?? '') === 'assessment';
 $showCorrection = $isAssessment && (int) ($form['show_correction_to_user'] ?? $attempt['show_correction_to_user'] ?? 0) === 1;
@@ -19,6 +31,12 @@ $screenCaptures = array_values($screenCaptures ?? []);
 $isAdministrativeViewer = (bool) ($isAdministrativeViewer ?? false);
 $resultsVisible = (bool) ($resultsVisible ?? true);
 $controlEventLabels = [
+            'media_transfer_pending' => 'Evidencia pendiente al finalizar. Este registro no confirma una salida.',
+            'media_interruption' => 'Interrupción sin confirmación de salida. Causa no atribuida.',
+            'media_extension_granted' => 'Prórroga de envío concedida. La evaluación sigue cerrada.',
+            'media_extension_needed' => 'Envío incompleto. Recuperación automática vencida.',
+            'media_transfer_received' => 'Envío confirmado por el servidor',
+            'media_exit_requested' => 'Se confirmó la solicitud de salida con evidencia incompleta. Revisar el caso.',
     'audio_visual_consent_accepted' => 'Consentimiento audiovisual aceptado',
     'audio_visual_screen_capture_completed' => 'Captura de pantalla guardada', 'audio_visual_risk' => 'Riesgo audiovisual registrado',
     'audio_visual_upload_completed' => 'Evidencia audiovisual guardada', 'audio_visual_upload_failed' => 'Fallo al guardar evidencia audiovisual',
@@ -50,6 +68,56 @@ $activityMetadataLabel = static function ($metadata): string {
 $isAttentionEvent = static function (string $eventType): bool {
     return in_array($eventType, ['multiple_voice_possible', 'tab_hidden', 'window_blurred', 'inactive_detected', 'fullscreen_exited', 'fullscreen_denied', 'fullscreen_failed', 'suspicious_key_printscreen', 'suspicious_key_print', 'suspicious_key_save', 'suspicious_key_copy', 'suspicious_key_devtools', 'copy_blocked', 'cut_blocked', 'paste_blocked', 'print_blocked', 'context_menu_blocked', 'drag_blocked'], true);
 };
+$activityPage = (int) ($activityPage ?? 1);
+$activityPages = (int) ($activityPages ?? 1);
+$activityTotal = (int) ($activityTotal ?? count($controlEvents));
+$renderActivity = static function () use (
+    $attempt, $isDrawer, $activityPage, $activityPages, $activityTotal,
+    $controlEvents, $controlEventLabels, $activityMetadataLabel, $isAttentionEvent
+): void {
+    ?>
+    <p class="small text-muted mb-2" tabindex="-1" data-activity-page-summary>
+        Página <?= $activityPage ?> de <?= $activityPages ?> · Total de eventos: <?= $activityTotal ?>
+    </p>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle app-table">
+            <thead><tr><th>Evento</th><th>Fecha</th><th>Detalle</th><th>IP</th></tr></thead>
+            <tbody>
+                <?php foreach ($controlEvents as $event): ?>
+                    <?php $eventType = (string) ($event['event_type'] ?? ''); $metadata = $activityMetadataLabel($event['metadata'] ?? null); ?>
+                    <tr class="<?= $isAttentionEvent($eventType) ? 'activity-attention-row' : '' ?>">
+                        <td class="fw-semibold"><div class="activity-event-title"><span><?= e($controlEventLabels[$eventType] ?? ($eventType !== '' ? $eventType : 'Evento')) ?></span><?= $isAttentionEvent($eventType) ? '<span class="badge text-bg-warning activity-attention-badge">Atención</span>' : '' ?></div></td>
+                        <td><?= e((string) ($event['created_at'] ?? '')) ?></td>
+                        <td><?= $metadata !== '' ? e($metadata) : '-' ?></td>
+                        <td><?= e((string) ($event['ip_address'] ?? '-')) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php if ($activityPages > 1): ?>
+        <?php $resultUrl = route_url('evaluation-surveys.attempt.result', (int) $attempt['id']); ?>
+        <nav class="d-flex flex-wrap justify-content-between gap-2 mt-2" aria-label="Páginas del registro de actividades">
+            <?php foreach (['Anterior' => $activityPage - 1, 'Siguiente' => $activityPage + 1] as $label => $destination): ?>
+                <?php if ($destination >= 1 && $destination <= $activityPages): ?>
+                    <?php $pageUrl = $resultUrl . '?activity_page=' . $destination; ?>
+                    <a class="btn btn-sm btn-outline-primary" href="<?= e($pageUrl) ?>#evaluation-control-events-title"
+                        <?php if ($isDrawer): ?>
+                            data-drawer-partial-url="<?= e($pageUrl . '&drawer=1&drawer_fragment=activity') ?>"
+                            data-drawer-partial-target="evaluation-activity-grid"
+                        <?php endif; ?>><?= e($label) ?></a>
+                <?php else: ?>
+                    <span class="btn btn-sm btn-outline-secondary disabled" aria-disabled="true"><?= e($label) ?></span>
+                <?php endif; ?>
+            <?php endforeach; ?>
+        </nav>
+    <?php endif; ?>
+    <?php
+};
+if (!empty($activityFragment) && $isDrawer && $isAdministrativeViewer && $resultsVisible && $isAssessment) {
+    $renderActivity();
+    return;
+}
 $attemptStatusLabel = static function (array $attemptRow): string {
     if (($attemptRow['passed'] ?? null) === null) {
         return 'Sin umbral';
@@ -262,33 +330,38 @@ $renderResponses = static function (array $questionSet, array $answerSet) use ($
     <?php if ($isAssessment && $controlEvents): ?>
         <section class="mt-4 pt-4 border-top" aria-labelledby="evaluation-control-events-title">
             <p class="text-uppercase text-primary fw-bold small mb-1">Registro de actividades</p>
-            <h2 id="evaluation-control-events-title" class="h5 fw-bold mb-1">Detalle de acciones</h2>
+            <h2 id="evaluation-control-events-title" tabindex="-1" class="h5 fw-bold mb-1">Detalle de acciones</h2>
             <p class="text-muted small mb-3">Registro técnico del modo <?= e(EvaluationSurveyFormModel::CONTROL_MODES[(string) ($attempt['control_mode'] ?? 'off')] ?? 'Sin registro') ?>.</p>
-            <div class="table-responsive">
-                <table class="table table-hover align-middle app-table">
-                    <thead><tr><th>Evento</th><th>Fecha</th><th>Detalle</th><th>IP</th></tr></thead>
-                    <tbody>
-                        <?php foreach ($controlEvents as $event): ?>
-                            <?php $eventType = (string) ($event['event_type'] ?? ''); $metadata = $activityMetadataLabel($event['metadata'] ?? null); ?>
-                            <tr class="<?= $isAttentionEvent($eventType) ? 'activity-attention-row' : '' ?>">
-                                <td class="fw-semibold"><div class="activity-event-title"><span><?= e($controlEventLabels[$eventType] ?? ($eventType !== '' ? $eventType : 'Evento')) ?></span><?= $isAttentionEvent($eventType) ? '<span class="badge text-bg-warning activity-attention-badge">Atención</span>' : '' ?></div></td>
-                                <td><?= e((string) ($event['created_at'] ?? '')) ?></td>
-                                <td><?= $metadata !== '' ? e($metadata) : '-' ?></td>
-                                <td><?= e((string) ($event['ip_address'] ?? '-')) ?></td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
+            <div<?= $isDrawer ? ' id="evaluation-activity-grid"' : '' ?>>
+                <?php $renderActivity(); ?>
             </div>
         </section>
     <?php endif; ?>
-    <?php if ($isAdministrativeViewer && $isAssessment && $mediaEvidence): ?>
+    <?php if ($isAdministrativeViewer && $isAssessment && (int)$attempt['user_id'] !== (int)current_user()['id']): ?>
+<?php
+$resetTest = false;
+$resetId = (int)$attempt['id'];
+$resetName = (string)($form['title'] ?? $attempt['form_title'] ?? 'Evaluación');
+require SISTEMA_PATH . '/layouts/confirm-attempt-reset.php';
+?>
+<?php endif; ?>
+<?php if (MediaContinuity::enabled() && ($extension = MediaContinuity::extensionView(false,(int)$attempt['id']))): ?>
+    <?php
+    $extension['processLabel'] = (string) ($attempt['process_name'] ?? '');
+    $extension['activityLabel'] = (string) ($attempt['form_title'] ?? '');
+    require SISTEMA_PATH . '/layouts/media-extension.php';
+    ?>
+<?php endif; ?>
+<?php if ($isAdministrativeViewer && $isAssessment && $mediaEvidence): ?>
         <section class="mt-4 pt-4 border-top" aria-labelledby="evaluation-media-title">
             <h2 id="evaluation-media-title" class="h5 fw-bold mb-1">Evidencia audiovisual</h2>
             <?php foreach ($mediaEvidence as $segment): ?>
+                <?php if ($notice = MediaContinuity::notice($segment, (string) $attempt['status'])): ?>
+                    <p class="alert alert-info" data-inline-alert data-av-review>Grabación <?= (int) $segment['segment_number'] ?> · <?= e($notice) ?></p>
+                <?php endif; ?>
                 <div class="border rounded p-3 mb-3">
                     <h3 class="h6 fw-bold mb-1">Grabación <?= (int) ($segment['segment_number'] ?? 1) ?></h3>
-                    <p class="text-muted small mb-3">Estado: <?= e((string) ($segment['status'] ?? '')) ?><?= !empty($segment['duration_seconds']) ? ' · Duración: ' . (int) $segment['duration_seconds'] . ' segundos' : '' ?></p>
+                    <p class="text-muted small mb-3">Estado: <?= e(MediaContinuity::processingLabel($segment) ?: (string) ($segment['status'] ?? '')) ?><?= !empty($segment['duration_seconds']) ? ' · Duración: ' . (int) $segment['duration_seconds'] . ' segundos' : '' ?></p>
                     <?php if (in_array(($segment['status'] ?? ''), ['saved', 'partial'], true)): ?>
                         <video class="app-evidence-video rounded border" controls preload="metadata" src="<?= e(route_url('evaluation-surveys.attempt.media.evidence', (int) $attempt['id']) . '?evidence_id=' . (int) $segment['id']) ?>"></video>
                     <?php elseif (!empty($segment['failure_reason'])): ?>

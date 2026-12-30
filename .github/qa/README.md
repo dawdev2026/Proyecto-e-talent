@@ -1,110 +1,111 @@
-# QA automatizado
+# Promociones y validación local de QA
 
-## Contrato operativo obligatorio
+## Responsabilidades y orden
 
-Este archivo define el flujo y evita mezclar responsabilidades entre ambientes:
+GitHub gestiona ramas, Pull Requests y CI. Mantener el recorrido
+`feature/* → development → qa → produccion`. Antes de iniciar o reanudar
+cualquier consulta remota, revisar Desarrollo en Docker y presentar los cambios,
+archivos, commits, exclusiones, validaciones y acciones al usuario. Esperar
+su aprobación explícita. La deploy key de Git nunca sustituye la autenticación
+del servidor. Cada operación externa conserva su autorización propia.
 
-| Área | Método autorizado | No corresponde |
-| --- | --- | --- |
-| GitHub | Ramas, Pull Requests, promociones y CI | Conectarse directamente al servidor QA |
-| Deploy key | Acceso GitHub/Git del repositorio | Usarla como contraseña SSH del servidor |
-| QA | VPN local + `scripts/qa-deploy-rsync.sh` | Usar el `.htaccess` raíz de Producción |
-| Producción | Procedimiento de Producción aprobado | Reutilizar el método de QA sin validarlo |
+Los workflows de PR son de lectura. Comprueban referencias y rutas. Las
+referencias no acreditan por sí mismas la veracidad de una revisión.
+No publicar los registros locales. No usar runners para acceder a QA,
+probar páginas ni gestionar credenciales de pruebas. El seguimiento automático
+está retirado. Verificar por separado que no queden tareas programadas antiguas.
 
-Flujo único: `feature → development → qa → produccion`.
+## Configuración requerida antes de permitir promociones
 
-Antes de cambiar el método, el destino o el ambiente se debe detener el proceso y solicitar confirmación explícita. No se deben ejecutar procesos alternativos por conveniencia ni fusionar una promoción con validaciones fallidas sin autorización registrada.
+La administración del repositorio debe verificar, con autorización independiente,
+las protecciones de las tres ramas y los entornos de aprobación. Impedir pushes
+directos, excepciones de administrador, fusión automática, squash y rebase en el
+flujo protegido. Exigir revisión independiente, invalidar revisiones obsoletas y
+exigir controles vigentes para la base y el origen. Proteger modificaciones a
+workflows. Si la plataforma no permite aplicar los controles, detener la promoción.
 
-## Secretos del entorno `qa-validation`
+| Destino | Origen admitido | Controles y aprobación |
+|---|---|---|
+| development | feature/* | Verify PR route y Validate e-talent, revisión de evidencia de Desarrollo |
+| qa | development | Ambos controles y Review development to QA con revisores de aprobacion-qa |
+| produccion | qa | Ambos controles y Review QA to production con revisores de aprobacion-produccion y QA local completo |
 
-Configurar en GitHub → Settings → Environments → `qa-validation`:
+Antes de la primera publicación, neutralizar bajo autorización cualquier
+automatización anterior que pudiera fusionar por un push o una ejecución de QA.
+Confirmar qué versión de los controles está efectiva en la rama de destino.
+La activación y la verificación real de estas reglas pertenecen a una fase independiente.
 
-- `QA_TEST_EMAIL`: usuario de pruebas no productivo.
-- `QA_TEST_PASSWORD`: contraseña de ese usuario.
+## Una revisión por PR y versión
 
-La contraseña del servidor QA y las credenciales MySQL no se usan en este workflow. El despliegue se ejecuta desde la máquina local autorizada, con la VPN activa, mediante `scripts/qa-deploy-rsync.sh`.
+1. Obtener autorización para las consultas y el PR. Actualizar las referencias
+   locales autorizadas. Revisar el origen limpio, su SHA completo y el de la base.
+   Preparar en un directorio privado externo una entrega local estricta del origen
+   en Desarrollo. Incluir los archivos cambiados que existen y registrar aparte
+   las eliminaciones de la comparación. Conservar cada registro por versión.
+2. En el cuerpo del PR incluir una línea exacta
+   `Revision-local: SHA_ORIGEN SHA_BASE SHA256_JSON`. Para Producción añadir
+   `QA-local: SHA_ORIGEN SHA256_QA`. Usar hashes hexadecimales en minúsculas.
+   Solo publicar estas referencias. El revisor contrasta los informes externos
+   con su contenido, versiones y aprobaciones. Una referencia parcial no basta.
+3. Exigir todos los controles completos, incluidas las validaciones que imponga
+   el repositorio. Verificar en el PR vigente que la revisión corresponde al
+   mismo repositorio, origen, base y versión. Con aprobación explícita de fusión,
+   ejecutar el control local previo descrito en el procedimiento privado.
+   Si cambia el SHA o se modifica el alcance o la evidencia, reiniciar la revisión.
+4. Solo una persona autorizada puede solicitar la fusión. Usar la estrategia de
+   merge que conserva el origen y exigir `--match-head-commit SHA_ORIGEN` al
+   fusionar el PR. Sin opciones de administración ni colas automáticas. Si la
+   base cambió, detenerse. El contenido resultante debe coincidir con el
+   revisado. Integrar divergencias primero en Desarrollo y volver a probar.
+5. Actualizar la referencia autorizada del destino y comprobar el resultado.
+   Debe tener como padres la base anterior y el SHA aprobado, en ese orden,
+   y el mismo árbol que el origen revisado. Registrar PR, ambos SHA, árbol y
+   resultado. Una divergencia bloquea el despliegue y exige revisión.
 
-El ejecutor conserva la propiedad `dawchile:dawchile` en toda la carpeta remota del proyecto. Además, nunca sobrescribe ni elimina archivos `.htaccess` o `.ini` existentes dentro de `public`; esos archivos pertenecen a la configuración local del servidor QA.
+## QA desplegado desde el equipo autorizado
 
-## Operación después de actualizar QA
+Exigir autorización del despliegue y de sus consultas Git, VPN activa, destino
+comprobado y reversión aprobada. Usar exclusivamente `scripts/qa-deploy-rsync.sh`.
+Indicar SHA de fusión de QA, modo explícito (1 para simulación, 0 para aplicar)
+y directorio privado del PR. Ambos modos consultan servicios externos. No son
+pruebas aisladas. Verificar la simulación y emplear la misma versión y destino.
+Mantener la identidad de SSH verificada y la configuración propia de QA.
 
-1. El watcher local detecta cambios en `origin/qa`.
-2. Despliega el commit exacto al servidor QA mediante la VPN.
-3. Dispara `QA functional and accessibility validation` desde Actions.
-4. Una validación correcta crea y fusiona automáticamente el PR `qa → produccion`.
+La transferencia excluye archivos protegidos, incluidas todas las variantes
+de `.htaccess` y `.ini`, secretos, datos, cargas, almacenamiento y herramientas
+locales. El `.htaccess` raíz de Producción nunca se copia a QA. No se ejecutan
+cambios SQL, migraciones ni seeds. El endpoint /login debe devolver HTTP 200.
+Si falla la copia, la verificación o el endpoint, detener el flujo. No repetir
+una operación de resultado incierto. Revisar restauración y corregir en Desarrollo.
 
-La suite automática valida el código y el acceso funcional; no cambia el método de despliegue de QA. El `.htaccess` raíz que oculta `/sites/metricatalent/public` se valida y modifica únicamente en Producción.
+## Pruebas locales tras el despliegue
 
-La suite inicia en `/login`, autentica si existen los secretos y rastrea las rutas GET internas accesibles desde la sesión, excluyendo rutas destructivas. No sustituye pruebas manuales de operaciones POST o flujos que requieren datos específicos.
+Usar el navegador de Codex contra el QA ya desplegado. Comprobar el recibo del
+despliegue y que no haya una versión posterior. Registrar la cobertura y las
+observaciones sin usuarios, contraseñas, datos personales ni direcciones privadas.
 
-## Procedimiento de traspaso registrado
+- Comprobar acceso público, inicio de sesión autorizado y pantallas autenticadas.
+  Revisar persistencia de sesión, permisos por rol y aislamiento.
+- Recorrer las rutas internas aplicables. Verificar contenido, estados HTTP y
+  redirecciones. No activar enlaces destructivos durante la exploración.
+  Probar formularios y operaciones de escritura solo con datos y permiso adecuados.
+- Revisar teclado, orden de foco, etiquetas y lector de pantalla, contraste,
+  mensajes de error y comportamiento adaptable. Registrar incidencias por vista.
+  Bloquear la promoción ante hallazgos sin resolver o gravedad desconocida.
+- Si hay descargas o exportaciones incluidas, revisar permisos, estado HTTP,
+  disposición y contenido no vacío. Justificar explícitamente si no aplican.
+- Repetir pruebas fallidas y regresiones tras cada corrección promovida. Registrar
+  la nueva versión desplegada y volver a validar. Una revisión pública o parcial
+  no permite promover.
 
-Este es el procedimiento operativo único comprobado para este proyecto. No se deben
-improvisar conexiones directas, reutilizar llaves de GitHub como llaves de servidor,
-ni ejecutar migraciones desde los scripts de copia de aplicación.
+El comprobador `qa-platform.spec.mjs` lee exclusivamente archivos locales.
+Comprueba que el registro funcional y de accesibilidad corresponde al recibo
+de despliegue. La validación del registro complementa la revisión humana.
 
-### QA: código
+## Datos y Producción
 
-1. Confirmar el commit exacto de `origin/qa` y ejecutar el preflight:
-   `scripts/qa-deploy-rsync.sh origin/qa 1`.
-2. Desplegar ese mismo ref mediante:
-   `scripts/qa-deploy-rsync.sh origin/qa`.
-3. El script obtiene SSH, ruta y URL desde `load_config("qa")`; autentica por
-   contraseña mediante `expect`, copia con `rsync` y conserva `dawchile:dawchile`
-   y modo 755.
-4. La copia excluye `database/`, `config/*.secure`, `config/database.php`,
-   `public/uploads/`, `.htaccess`, archivos `.ini`, `storage/` y temporales.
-5. El script valida el endpoint QA `/login` y no ejecuta SQL.
-
-### QA: base de datos
-
-1. Conectarse por SSH al servidor QA usando las credenciales de `config/qa.secure`.
-2. La conexión MySQL se realiza dentro del servidor por `127.0.0.1:3306`, sobre
-   la base `dawchile_e_talent_tests`.
-3. Transferir temporalmente el SQL a `/tmp/`, ejecutar primero la migración que
-   crea `test_screen_captures` y después la migración de segmentos.
-4. Si la cuenta de aplicación no posee `CREATE`, ejecutar únicamente la creación
-   estructural con la cuenta administrativa MySQL autorizada; la aplicación sigue
-   usando su cuenta normal.
-5. Validar `test_media_evidence.segment_number`,
-   `uq_test_media_evidence_session_segment` y `uq_tsc_evidence_number`.
-6. Eliminar los SQL temporales. No modificar `dawchile_e_talent_evaluaciones_encuestas`.
-
-### Producción: código
-
-1. Fusionar el PR `qa → produccion` con el commit exacto de QA.
-2. Ejecutar el dry-run:
-   `scripts/prod-deploy-rsync.sh origin/produccion 1`.
-3. Si el preflight es correcto, ejecutar:
-   `scripts/prod-deploy-rsync.sh origin/produccion`.
-4. El script obtiene SSH, ruta, propietario y URL desde
-   `load_config("production")`; usa `rsync` y valida `/login`.
-5. La copia excluye `database/`, `config/*.secure`, configuraciones de BD,
-   uploads, `.htaccess`, `.ini`, `storage/` y temporales. Por diseño, este paso
-   no aplica migraciones.
-
-### Producción: base de datos
-
-1. El servidor web de Producción se encuentra separado del servidor MySQL. La
-   ruta comprobada es: SSH al servidor web configurado y, desde allí, SSH al
-   servidor MySQL autorizado.
-2. En el servidor MySQL, ejecutar primero la creación de
-   `test_screen_captures`, luego `test_media_segments` y finalmente
-   `test_media_upload_counters`, siempre sobre `e_talent_tests`.
-3. Usar la cuenta de aplicación solo si tiene los permisos requeridos; para
-   crear estructura, usar la cuenta administrativa MySQL autorizada.
-4. Validar tablas, columnas, índices y el endpoint de Producción después del
-   cambio. Confirmar que `e_talent_evaluaciones_encuestas` no fue modificada.
-5. Eliminar todos los archivos SQL temporales del servidor web y del servidor BD.
-
-### Registro mínimo de cada ejecución
-
-Cada traspaso debe registrar: ambiente, ref/commit, PR fusionado, script usado,
-destino, resultado del endpoint, migraciones ejecutadas, usuario administrativo
-solo por su rol (nunca su contraseña), validación de esquema y limpieza de
-temporales. Las contraseñas, llaves privadas y archivos `*.secure` nunca se
-publican ni se agregan al repositorio.
-
-## Restricción de ejecución de comandos
-
-Ningún desarrollo de la plataforma puede utilizar `shell_exec()` ni `exec()`. Esta regla aplica también a servicios, controladores, scripts y pruebas. Cualquier procesamiento que dependa de comandos del sistema debe reemplazarse por una solución compatible con PHP y disponible en QA y Producción antes de promover cambios.
+Las operaciones de datos requieren alcance independiente, confirmación de la
+configuración autorizada del ambiente, revisión DBA, respaldo, reversión y
+validación posterior. No deducir destinos de ejemplos históricos. Producción
+se rige exclusivamente por su procedimiento local aprobado. La fusión a la
+rama produccion por sí misma nunca inicia la transferencia al servidor.

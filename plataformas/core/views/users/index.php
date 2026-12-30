@@ -11,10 +11,10 @@
 </section>
 
 <section class="card content-panel">
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Usuarios" tabindex="0" data-users-container>
         <table
             class="table table-hover align-middle app-table app-data-table"
-            data-export-title="Usuarios"
+            data-export-title="Usuarios" data-scroll-label="Usuarios"
             data-server-url="<?= e(app_url('users/data')) ?>"
             data-page-length="25"
             data-export-excel="false"

@@ -26,18 +26,40 @@ unset($values);
 <section class="page-header">
     <div>
         <p class="text-uppercase text-primary fw-bold small mb-1">Evaluaciones</p>
-        <h1 class="fw-bold mb-1">Asignacion masiva de evaluaciones</h1>
-        <p class="text-muted mb-0">Demo de seleccion masiva con filtros por empresa y campos adicionales del usuario.</p>
+        <h1 class="fw-bold mb-1">Asignación masiva de evaluaciones</h1>
+        <p class="text-muted mb-0">Elige un proceso activo para ver sus evaluaciones y participantes.</p>
     </div>
 </section>
 
+<form method="get" action="<?= e(route_url('tests.assign')) ?>" class="card content-panel mb-3">
+    <?php if ($availableProcesses): ?>
+        <label class="form-label" for="assignment-process">Proceso</label>
+        <div class="d-flex flex-wrap gap-2">
+            <select id="assignment-process" name="process_id" class="form-select w-auto mw-100" required>
+                <option value="">Selecciona un proceso</option>
+                <?php foreach ($availableProcesses as $id => $name): ?>
+                    <option value="<?= (int)$id ?>" <?= $selectedProcess === $id ? 'selected' : '' ?>><?= e($name) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <button type="submit" class="btn btn-outline-primary">Ver participantes</button>
+        </div>
+    <?php else: ?>
+        <p role="status">No tienes procesos activos disponibles para asignar evaluaciones.</p>
+    <?php endif; ?>
+</form>
+<?php if (!$selectedProcess) return; ?>
+<?php if (!$users || !$instruments): ?>
+    <p role="status">El proceso necesita participantes y evaluaciones activas antes de asignar.</p>
+    <?php return; ?>
+<?php endif; ?>
 <form class="bulk-assignment-demo" method="post" data-bulk-assignment-demo>
+    <input type="hidden" name="process_id" value="<?= (int)$selectedProcess ?>">
     <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
     <section class="card content-panel">
         <div class="assignment-demo-alert">
             <div>
-                <strong>Asignacion masiva</strong>
-                <span>Selecciona una o mas evaluaciones activas y los usuarios que deben responderlas.</span>
+                <strong><?= e($availableProcesses[$selectedProcess]) ?></strong>
+                <span>Selecciona las evaluaciones y los participantes de este proceso.</span>
             </div>
             <span class="badge text-bg-primary">Activo</span>
         </div>
@@ -136,7 +158,7 @@ unset($values);
                 </div>
             </div>
 
-            <div class="table-responsive">
+            <div class="table-responsive" role="region" aria-label="Asignaciones" tabindex="0">
                 <table class="table table-hover align-middle app-table assignment-user-table">
                     <thead>
                         <tr>
@@ -500,5 +522,11 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     refresh();
+});
+</script>
+
+<script>
+document.getElementById('assignment-process').addEventListener('change', function () {
+    document.querySelector('[data-bulk-assignment-demo]').hidden = this.value !== '<?= (int)$selectedProcess ?>';
 });
 </script>

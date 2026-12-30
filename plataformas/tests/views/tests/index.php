@@ -24,7 +24,7 @@ $sessionStatusLabels = [
 </section>
 
 <section class="card content-panel">
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Instrumentos" tabindex="0">
         <table class="table table-hover align-middle app-table app-data-table" data-export-title="Evaluaciones">
             <thead>
                 <tr>
@@ -144,7 +144,7 @@ $sessionStatusLabels = [
             </form>
         </div>
     </div>
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Asignaciones y resultados recientes" tabindex="0">
         <table class="table table-hover align-middle app-table app-data-table assignment-matrix-table" data-export-title="Asignaciones">
             <thead>
                 <tr>

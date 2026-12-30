@@ -80,7 +80,7 @@ final class MoodleEvaluationImportService
         $raw = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $error = curl_error($ch);
-        curl_close($ch);
+        unset($ch);
         if ($raw === false || $error !== '') return ['ok' => false, 'status' => $status, 'data' => [], 'error' => $error ?: 'Sin respuesta de Moodle.'];
         $data = json_decode((string) $raw, true);
         if (!is_array($data)) return ['ok' => false, 'status' => $status, 'data' => [], 'error' => 'Moodle devolvió una respuesta que no es JSON válido.'];

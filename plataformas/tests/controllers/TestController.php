@@ -350,44 +350,45 @@ final class TestController extends Controller
     {
         require_permission('assign_tests');
 
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            verify_csrf();
-            $instrumentIds = $_POST['instrument_ids'] ?? [];
-            $userIds = $_POST['user_ids'] ?? [];
-
-            if (!is_array($instrumentIds)) {
-                $instrumentIds = [];
-            }
-            if (!is_array($userIds)) {
-                $userIds = [];
-            }
-
-            if (!$instrumentIds || !$userIds) {
-                flash('danger', 'Selecciona al menos una evaluacion activa y un usuario.');
-            } else {
-                $result = $this->sessions->assignMany($instrumentIds, $userIds, (int) current_user()['id']);
-                if ($result['created'] > 0) {
-                    $message = sprintf(
-                        'Asignacion masiva completada: %d nuevas y %d ya existentes.',
-                        (int) $result['created'],
-                        (int) $result['existing']
-                    );
-                    flash('success', $message);
-                } elseif ($result['existing'] > 0) {
-                    flash('warning', 'No se crearon nuevas asignaciones porque ya existian sesiones activas para la seleccion.');
-                } else {
-                    flash('danger', 'No se pudo asignar. Verifica que las evaluaciones y usuarios seleccionados esten activos.');
-                }
-                redirect($this->testsIndexUrl());
+        $actor = current_user() ?: [];
+        $post = $_SERVER['REQUEST_METHOD'] === 'POST';
+        if ($post) verify_csrf();
+        $processId = (int) filter_var(($post ? $_POST : $_GET)['process_id'] ?? null, FILTER_VALIDATE_INT);
+        $available = [];
+        foreach ($this->processes->allForUser($actor) as $process) {
+            $id = (int) $process['id'];
+            if ($process['status'] === 'active' && (int)$process['company_id'] > 0
+                && $this->processes->can($actor, $id, 'manage_process_assignments')) {
+                $available[$id] = $process['name'];
             }
         }
-
+        if (!isset($available[$processId])) $processId = 0;
+        if ($post) {
+            $instruments = $_POST['instrument_ids'] ?? [];
+            $users = $_POST['user_ids'] ?? [];
+            if (!$processId || !is_array($instruments) || !is_array($users) || !$instruments || !$users) {
+                flash('warning', 'Selecciona un proceso activo, sus evaluaciones y sus participantes.');
+            } else {
+                $result = $this->sessions->assignMany($instruments, $users, (int)$actor['id'], $processId);
+                if ($result['requested'] > 0) {
+                    flash('success', sprintf('Asignación en %s. Nuevas: %d. Ya existentes: %d.',
+                        $available[$processId], $result['created'], $result['existing']));
+                } else {
+                    flash('warning', 'La selección ya no está disponible en este proceso. Revisa los participantes y las evaluaciones.');
+                }
+            }
+            redirect(route_url('tests.assign') . ($processId ? '?process_id=' . $processId : ''));
+            return;
+        }
+        $ids = $processId ? $this->processes->selectedInstrumentIds($processId) : [];
         $this->render('tests/assign', [
-            'title' => 'Asignar evaluacion | e-talent',
+            'title' => 'Asignar evaluaciones | e-talent',
             'currentPage' => 'tests.assign',
-            'instruments' => $this->sessions->activeInstruments(),
-            'users' => $this->sessions->assignableUsersForDemo(),
-            'userFields' => $this->sessions->assignableUserFields(),
+            'availableProcesses' => $available, 'selectedProcess' => $processId,
+            'instruments' => $ids ? array_filter($this->sessions->activeInstruments(),
+                static fn(array $i): bool => in_array((int)$i['id'], $ids, true)) : [],
+            'users' => $processId ? $this->sessions->assignableUsersForProcess($processId) : [],
+            'userFields' => $processId ? $this->sessions->assignableUserFields() : [],
         ]);
     }
 
@@ -561,15 +562,9 @@ final class TestController extends Controller
         }
 
         verify_csrf();
-        $deleted = $this->sessions->clearAllResultsAndAssignments();
-
-        if ($deleted > 0) {
-            flash('success', sprintf('Se limpiaron %d evaluaciones realizadas/asignadas. Los instrumentos y preguntas se conservaron.', $deleted));
-        } else {
-            flash('warning', 'No habia resultados ni asignaciones para limpiar.');
-        }
-
-        redirect(route_url('tests'));
+        $back = route_url('tests');
+        JointRemoval::handle('clear',0,0,$back,$back,[],
+            fn(): bool=>$this->sessions->clearAllResultsAndAssignments()>0);
     }
 
     public function take(): void
@@ -612,7 +607,7 @@ final class TestController extends Controller
                     $submissionEvent = in_array($action, ['complete_incomplete', 'complete_expired'], true) ? 'evaluation_submitted_incomplete' : 'evaluation_submitted';
                     $activityRecorded = $this->sessions->hasActivityEvent($id, $submissionEvent);
                     if ($verification['verified'] && $activityRecorded) {
-                        $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $verification['answered_count'], 'activity_recorded' => true, 'redirect_url' => route_url('my-tests')]);
+                        $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $verification['answered_count'], ...MediaContinuity::academicReceipt(true, $id), 'activity_recorded' => true, 'redirect_url' => route_url('my-tests')]);
                         return;
                     }
                     $this->jsonResponse(['ok' => false, 'reason' => 'completed_submission_unverified', 'message' => 'El test figura finalizado, pero no se pudo confirmar el guardado o el registro de actividad. Solicita asistencia antes de volver a intentarlo.'], 503);
@@ -629,7 +624,7 @@ final class TestController extends Controller
             $verification = $this->sessions->verifyAnswersForSession($id, $answers);
             $activityRecorded = $this->sessions->hasActivityEvent($id, 'evaluation_expired');
             if ($verification['verified'] && $activityRecorded) {
-                $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $verification['answered_count'], 'activity_recorded' => true, 'final_status' => 'expired', 'redirect_url' => route_url('my-tests')]);
+                $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $verification['answered_count'], ...MediaContinuity::academicReceipt(true, $id), 'activity_recorded' => true, 'final_status' => 'expired', 'redirect_url' => route_url('my-tests')]);
                 return;
             }
             $this->jsonResponse(['ok' => false, 'reason' => 'expired_submission_unverified', 'message' => 'El test está vencido, pero no se pudo confirmar el guardado de respuestas o la actividad. Solicita asistencia antes de cerrar esta pantalla.'], 503);
@@ -798,7 +793,7 @@ final class TestController extends Controller
                 }
                 $this->sessions->complete($id, [], 'expired');
                 if ($this->isAjaxRequest()) {
-                    $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => (string) $this->settings->evaluationMessages()['expired_message'], 'redirect_url' => route_url('my-tests')]);
+                    $this->jsonResponse(['ok' => true, 'finished' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], ...MediaContinuity::academicReceipt(true, $id), 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => (string) $this->settings->evaluationMessages()['expired_message'], 'redirect_url' => route_url('my-tests')]);
                     return;
                 }
                 flash('warning', (string) $this->settings->evaluationMessages()['expired_message']);
@@ -892,6 +887,7 @@ final class TestController extends Controller
                             'answers_saved' => true,
                             'answers_verified' => true,
                             'answers_saved_count' => count(array_filter($items, static fn(array $item): bool => trim((string) ($item['answer_value'] ?? '')) !== '')),
+                            ...MediaContinuity::academicReceipt(true, $id),
                             'activity_recorded' => $activityRecorded,
                             'message' => 'Evaluacion enviada correctamente.',
                             'redirect_url' => route_url('my-tests'),
@@ -972,6 +968,7 @@ final class TestController extends Controller
                         'answers_saved' => true,
                         'answers_verified' => true,
                         'answers_saved_count' => (int) ($answerVerification['answered_count'] ?? 0),
+                        ...MediaContinuity::academicReceipt(true, $id),
                         'activity_recorded' => $activityRecorded,
                         'final_status' => 'completed',
                         'message' => 'Evaluacion finalizada con las respuestas registradas.',
@@ -1015,6 +1012,7 @@ final class TestController extends Controller
                         'answers_saved' => true,
                         'answers_verified' => true,
                         'answers_saved_count' => (int) ($answerVerification['answered_count'] ?? 0),
+                        ...MediaContinuity::academicReceipt(true, $id),
                         'activity_recorded' => $activityRecorded,
                         'final_status' => 'completed',
                         'message' => 'Evaluacion finalizada con las respuestas registradas.',
@@ -1128,6 +1126,7 @@ final class TestController extends Controller
                     'answers_saved' => true,
                     'answers_verified' => true,
                     'answers_saved_count' => (int) ($answerVerification['answered_count'] ?? 0),
+                    ...MediaContinuity::academicReceipt(true, $id),
                     'activity_recorded' => (bool) $activityRecorded,
                     'final_status' => 'completed',
                     'message' => 'Respuestas confirmadas y registro de actividad guardado.',
@@ -1173,7 +1172,9 @@ final class TestController extends Controller
         $id = request_secure_id('test_session');
         $userId = (int) current_user()['id'];
         $eventType = (string) ($_POST['event_type'] ?? '');
-        if ($eventType === 'supervised_started') {
+        $preflight = $eventType === 'supervised_started';
+        $recordingStart = false;
+        if ($preflight) {
             $session = $this->sessions->findForUser($id, $userId);
             if (!$session || !in_array((string) ($session['status'] ?? ''), ['assigned', 'in_progress'], true)) {
                 $this->jsonResponse(['ok' => false, 'message' => 'La sesión no se puede activar.'], 409);
@@ -1236,15 +1237,9 @@ final class TestController extends Controller
                 return;
             }
             if (!empty($proofKey)) unset($_SESSION['assessment_face_authorizations'][$proofKey]);
-            if ((string) ($session['status'] ?? '') === 'in_progress') {
-                $this->sessions->logActivity($id, $userId, 'evaluation_started', ['source' => 'supervised_preflight']);
-                if ((string) ($session['control_mode'] ?? '') === 'supervised_audio_visual') {
-                    $this->sessions->logActivity($id, $userId, 'audio_visual_recording_started', ['source' => 'supervised_preflight']);
-                }
-            }
-            // El evento de red solo coordina el inicio; el log de dominio
-            // conserva el vocabulario existente de las sesiones de test.
+            // El registro común conserva los metadatos y confirma un único inicio.
             $eventType = 'evaluation_started';
+            $recordingStart = (string) ($session['control_mode'] ?? '') === 'supervised_audio_visual';
         }
         if ($eventType === 'heartbeat') {
             $saved = $this->sessions->touchPresence($id, $userId);
@@ -1261,17 +1256,23 @@ final class TestController extends Controller
             }
         }
 
-        $saved = $this->sessions->logActivity(
-            $id,
-            $userId,
-            $eventType,
-            $metadata,
-            max(0, (int) ($_POST['item_id'] ?? 0)) ?: null,
-            max(0, (int) ($_POST['block_number'] ?? 0)) ?: null
-        );
-
+        if ($preflight) {
+            $metadata['source'] = 'supervised_preflight';
+        }
+        $itemId = max(0, (int) ($_POST['item_id'] ?? 0)) ?: null;
+        $blockNumber = max(0, (int) ($_POST['block_number'] ?? 0)) ?: null;
+        $saved = $this->sessions->logActivity($id, $userId, $eventType, $metadata, $itemId, $blockNumber);
+        $response = ['ok' => $saved];
+        if (MediaContinuity::enabled()) {
+            $response['excluded'] = $this->sessions->activityExcludedByPolicy();
+        }
+        if ($recordingStart && $saved) {
+            $response['recording_start_recorded'] = $this->sessions->logActivity(
+                $id, $userId, 'audio_visual_recording_started', $metadata, $itemId, $blockNumber
+            );
+        }
         header('Content-Type: application/json; charset=utf-8');
-        echo json_encode(['ok' => $saved], JSON_UNESCAPED_UNICODE);
+        echo json_encode($response, JSON_UNESCAPED_UNICODE);
     }
 
     public function mediaInit(): void
@@ -1279,12 +1280,12 @@ final class TestController extends Controller
         require_auth();
         verify_csrf();
         $id = request_secure_id('test_session');
+        $mediaLock = new AssessmentMediaLock('test', $id);
         $userId = (int) current_user()['id'];
         $policy = (string) ($_POST['policy'] ?? 'pause');
         $consented = (string) ($_POST['consented'] ?? '0') === '1';
-        $operationalSettings = (new PlatformSettingsModel())->operationalSettings();
-        $this->mediaEvidence->purgeExpiredIfDue($operationalSettings['test_evidence_retention_days'] ?? 365);
-        $result = $this->mediaEvidence->setPolicy($id, $userId, $policy, $consented);
+        $result = $this->mediaEvidence->setPolicy($id, $userId, $policy, $consented,
+            max(0, (int) ($_POST['restart_evidence'] ?? 0)));
         if (!empty($result['ok'])) {
             $this->sessions->logActivity($id, $userId, 'audio_visual_consent_accepted', [
                 'source' => 'media_init',
@@ -1318,10 +1319,24 @@ final class TestController extends Controller
         verify_csrf();
         $id = request_secure_id('test_session');
         $userId = (int) current_user()['id'];
+        if (!$this->mediaEvidence->session($id, $userId)) {
+            $this->jsonResponse(['ok' => false, 'reason' => 'evidence_not_found'], 404);
+            return;
+        }
+        if (!MediaContinuity::accepts(true,$id,(int)($_POST['evidence_id']??0))) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'media_unavailable'],409);
+            return;
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        $mediaLock = new AssessmentMediaLock('test', $id);
         $evidenceId = max(0, (int) ($_POST['evidence_id'] ?? 0));
         $chunkNumber = max(0, (int) ($_POST['chunk_number'] ?? -1));
-        $result = $this->mediaEvidence->uploadChunk($id, $userId, $evidenceId, $chunkNumber, $_FILES['chunk'] ?? [], $_POST['mime_type'] ?? null);
-        if (!empty($result['ok'])) {
+        $result = $this->mediaEvidence->uploadChunk($id, $userId, $evidenceId, $chunkNumber, $_FILES['chunk'] ?? [], $_POST['mime_type'] ?? null,
+            isset($_POST['offset']) ? (int) $_POST['offset'] : null);
+        unset($mediaLock);
+        if (!empty($result['ok']) && empty($result['duplicate'])) {
             $this->sessions->logActivity($id, $userId, 'audio_visual_upload_started', ['chunk_number' => $chunkNumber]);
         }
         $this->jsonResponse($result, !empty($result['ok']) ? 200 : 422);
@@ -1332,12 +1347,18 @@ final class TestController extends Controller
         require_auth();
         verify_csrf();
         $id = request_secure_id('test_session');
+        $mediaLock = new AssessmentMediaLock('test', $id);
         $userId = (int) current_user()['id'];
         $evidenceId = max(0, (int) ($_POST['evidence_id'] ?? 0));
         $duration = isset($_POST['duration_seconds']) ? max(0, (int) $_POST['duration_seconds']) : null;
-        $result = $this->mediaEvidence->finalize($id, $userId, $evidenceId, $duration);
+        if (!MediaContinuity::completeSet(true, $id, $evidenceId)) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'incomplete_manifest'],422);
+            return;
+        }
+        $result = $this->mediaEvidence->finalize($id, $userId, $evidenceId, $duration, isset($_POST['chunks_total']) ? (int) $_POST['chunks_total'] : null);
         $event = !empty($result['ok']) ? 'audio_visual_upload_completed' : 'audio_visual_upload_failed';
         $this->sessions->logActivity($id, $userId, $event, ['reason' => $result['reason'] ?? null, 'evidence_id' => $evidenceId]);
+        if (!empty($result['ok'])) MediaContinuity::resolved(true, $id, $evidenceId);
         $this->jsonResponse($result, !empty($result['ok']) ? 200 : 422);
     }
 
@@ -1348,6 +1369,13 @@ final class TestController extends Controller
         $id = request_secure_id('test_session');
         $userId = (int) current_user()['id'];
         $eventType = (string) ($_POST['event_type'] ?? '');
+        // Solo los acuses del servidor generan estas tres señales de continuidad.
+        if (in_array(preg_replace('/[^a-z0-9_]/', '', strtolower($eventType)),
+            ['media_transfer_pending','media_transfer_received','media_exit_requested',
+             'media_interruption','media_extension_needed','media_extension_granted'], true)) {
+            $this->jsonResponse(['ok'=>false],422);
+            return;
+        }
         $severity = (string) ($_POST['severity'] ?? 'attention');
         $confidence = isset($_POST['confidence']) ? (float) $_POST['confidence'] : null;
         $metadata = is_array($_POST['metadata'] ?? null) ? $_POST['metadata'] : [];
@@ -1371,8 +1399,22 @@ final class TestController extends Controller
     {
         require_auth(); verify_csrf();
         $id = request_secure_id('test_session'); $userId = (int) current_user()['id'];
-        $result = $this->mediaEvidence->uploadScreenCapture($id, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), (string) ($_POST['capture_source'] ?? ''), max(0, (int) ($_POST['capture_number'] ?? -1)), $_FILES['capture'] ?? [], max(0, (int) ($_POST['item_id'] ?? 0)) ?: null, max(0, (int) ($_POST['block_number'] ?? 0)) ?: null, (string) ($_POST['event_type'] ?? 'periodic'));
-        if (!empty($result['ok'])) $this->sessions->logActivity($id, $userId, 'audio_visual_screen_capture_completed', ['capture_number' => $result['capture_number'], 'source' => $result['source']]);
+        if (!$this->mediaEvidence->session($id, $userId)) {
+            $this->jsonResponse(['ok' => false, 'reason' => 'evidence_not_found'], 404);
+            return;
+        }
+        if (!MediaContinuity::accepts(true,$id,(int)($_POST['evidence_id']??0))) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'media_unavailable'],409);
+            return;
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        $mediaLock = new AssessmentMediaLock('test', $id);
+        $result = $this->mediaEvidence->uploadScreenCapture($id, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), (string) ($_POST['capture_source'] ?? ''), max(0, (int) ($_POST['capture_number'] ?? -1)), $_FILES['capture'] ?? [], max(0, (int) ($_POST['item_id'] ?? 0)) ?: null, max(0, (int) ($_POST['block_number'] ?? 0)) ?: null, (string) ($_POST['event_type'] ?? 'periodic'),
+            isset($_POST['captured_at']) ? (int) $_POST['captured_at'] : null);
+        unset($mediaLock);
+        if (!empty($result['ok']) && empty($result['duplicate'])) $this->sessions->logActivity($id, $userId, 'audio_visual_screen_capture_completed', ['capture_number' => $result['capture_number'], 'source' => $result['source']]);
         $this->jsonResponse($result, !empty($result['ok']) ? 200 : 422);
     }
 
@@ -1390,6 +1432,7 @@ final class TestController extends Controller
         require_auth();
         verify_csrf();
         $id = request_secure_id('test_session');
+        $mediaLock = new AssessmentMediaLock('test', $id);
         $saved = $this->mediaEvidence->markChunkUploadFailure($id, (int) current_user()['id'], max(0, (int) ($_POST['evidence_id'] ?? 0)), max(0, (int) ($_POST['chunk_number'] ?? -1)), (string) ($_POST['reason'] ?? ''));
         $this->jsonResponse(['ok' => $saved, 'status' => $saved ? 'failed' : 'invalid_media_session'], $saved ? 200 : 422);
     }
@@ -1491,7 +1534,10 @@ final class TestController extends Controller
         $id = request_secure_id('test_session');
         $userId = (int) current_user()['id'];
 
-        if (!$this->sessions->canSaveDraftForUser($id, $userId)) {
+        $rawPostAnswers = is_array($_POST['answers'] ?? null) ? $_POST['answers'] : [];
+        $answers = $this->mergeAnswerSnapshot($rawPostAnswers, $_POST['answers_snapshot_json'] ?? null);
+        $saveResult = $this->sessions->saveDraftForUser($id, $userId, $answers);
+        if ($saveResult === null) {
             $this->jsonResponse([
                 'ok' => false,
                 'message' => 'La evaluacion ya no esta disponible para guardar borrador.',
@@ -1499,21 +1545,18 @@ final class TestController extends Controller
             return;
         }
 
-        $rawPostAnswers = is_array($_POST['answers'] ?? null) ? $_POST['answers'] : [];
-        $answerTrace = $this->answerSnapshotTrace($rawPostAnswers, $_POST['answers_snapshot_json'] ?? null);
-        $answers = $this->mergeAnswerSnapshot($rawPostAnswers, $_POST['answers_snapshot_json'] ?? null);
         $currentBlock = max(1, (int) ($_POST['block'] ?? 1));
         $remainingSeconds = isset($_POST['remaining_seconds']) && $_POST['remaining_seconds'] !== ''
             ? max(0, (int) $_POST['remaining_seconds'])
             : null;
         $draftReason = (string) ($_POST['reason'] ?? '');
-        $saveResult = $this->sessions->saveAnswersPayloadForSession($id, $answers);
 
         if ($draftReason === 'page_exit') {
             $this->sessions->pause($id, $userId, $remainingSeconds);
         }
 
         if (in_array($draftReason, ['tab_hidden', 'window_blurred', 'process_expired', 'page_exit'], true)) {
+            $answerTrace = $this->answerSnapshotTrace($rawPostAnswers, $_POST['answers_snapshot_json'] ?? null);
             $this->sessions->logActivity($id, $userId, 'draft_saved', [
                 'block' => $currentBlock,
                 'remaining_seconds' => $remainingSeconds,
@@ -2750,6 +2793,7 @@ final class TestController extends Controller
                     'answers_saved' => true,
                     'answers_verified' => true,
                     'answers_saved_count' => $answerVerification['answered_count'],
+                    ...MediaContinuity::academicReceipt(true, $sessionId),
                     'activity_recorded' => true,
                     'final_status' => 'expired',
                     'message' => $message,

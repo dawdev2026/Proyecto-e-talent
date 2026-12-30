@@ -8,7 +8,7 @@
 </section>
 
 <section class="card content-panel">
-    <div class="table-responsive">
+    <div class="table-responsive company-list-scroll" role="region" aria-label="Listado de empresas" tabindex="0">
         <table class="table table-hover align-middle app-table app-data-table" data-export-title="Empresas">
             <thead>
                 <tr>
@@ -39,9 +39,9 @@
                         <td class="text-end">
                             <a class="btn btn-sm btn-outline-primary" href="<?= e(route_url('company.edit', (int) $company['id'])) ?>"><i class="bi bi-pencil me-1"></i> Editar</a>
                             <a class="btn btn-sm btn-outline-warning" href="<?= e(route_url('company.cleanup-users', (int) $company['id'])) ?>"><i class="bi bi-person-x me-1"></i> Limpiar usuarios de prueba</a>
-                            <form class="d-inline" method="post" action="<?= e(route_url('company.delete', (int) $company['id'])) ?>" data-confirm-submit="Eliminaras permanentemente esta empresa, sus usuarios, configuraciones, evaluaciones, procesos, reportes y archivos asociados. Esta accion no se puede deshacer. ¿Deseas continuar?">
+                            <form class="d-inline" method="post" action="<?= e(route_url('company.delete', (int) $company['id'])) ?>">
                                 <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i> Eliminar</button>
+                                <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1"></i> Revisar eliminación<span class="visually-hidden"> de <?= e($company['name']) ?></span></button>
                             </form>
                         </td>
                     </tr>
@@ -50,3 +50,27 @@
         </table>
     </div>
 </section>
+
+<script>
+(function () {
+    const list = document.querySelector('.company-list-scroll');
+    list.addEventListener('focusin', function (event) {
+        const target = event.target;
+        if (target !== list && !target.matches('tbody td:last-child :is(a,button)')) return;
+        requestAnimationFrame(function () {
+            if (target !== document.activeElement || !target.matches(':focus-visible')) return;
+            // Reservar el espacio real de la cabecera y del pie fijo al navegar con Tab.
+            const header = document.querySelector('.header-sticky');
+            const footer = document.querySelector('.app-footer');
+            const top = Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 8;
+            const bottom = Math.min(innerHeight, footer?.getBoundingClientRect().top ?? innerHeight) - 8;
+            const item = target.getBoundingClientRect();
+            if (item.top < top || item.bottom > bottom) {
+                const delta = item.top < top || item.height > bottom - top
+                    ? item.top - top : item.bottom - bottom;
+                window.scrollBy({top: delta, behavior: 'instant'});
+            }
+        });
+    });
+})();
+</script>

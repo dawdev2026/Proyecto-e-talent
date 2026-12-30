@@ -98,26 +98,73 @@ final class ReportBatchService
 
             $filename = $this->safeFilename((string) ($execution['payload']['candidate']['rut'] ?? 'postulante')) . '_' . (int) $item['user_id'] . '.pdf';
             $absolutePath = $pdfDir . DIRECTORY_SEPARATOR . $filename;
-            if (file_put_contents($absolutePath, $pdf) === false) {
-                throw new RuntimeException('No se pudo guardar el PDF temporal.');
+            $temporaryPath = $absolutePath . '.part-' . bin2hex(random_bytes(12));
+            $output = fopen($temporaryPath, 'xb');
+            if ($output === false) throw new RuntimeException('No se pudo abrir el PDF temporal.');
+            try {
+                try {
+                    $size = strlen($pdf);
+                    $written = 0;
+                    if ($size === 0) throw new RuntimeException('El PDF generado está vacío.');
+                    while ($written < $size) {
+                        $count = fwrite($output, substr($pdf, $written));
+                        if ($count === false || $count === 0) throw new RuntimeException('No se pudo guardar el PDF temporal.');
+                        $written += $count;
+                    }
+                } finally {
+                    fclose($output);
+                }
+                $relativeKey = 'report_batches/' . (int) $item['batch_id'] . '/pdf/' . $filename;
+                // La reserva se verifica antes de publicar: un worker tardío no
+                // puede reemplazar el archivo de un resultado ya finalizado.
+                $published = $this->db->transaction(function (Database $db) use ($item, $temporaryPath, $absolutePath, $relativeKey, $pdf): bool {
+                    $current = $db->fetch('SELECT status, attempts, locked_at FROM report_generation_batch_items WHERE id = ? FOR UPDATE', [(int) $item['id']]);
+                    if (!$current || $current['status'] !== 'processing' || (int) $current['attempts'] !== (int) $item['attempts'] || (string) $current['locked_at'] !== (string) $item['locked_at']) return false;
+                    if (is_link($absolutePath)) throw new RuntimeException('El destino de informe requiere revisión administrativa.');
+                    if (file_exists($absolutePath)) {
+                        $existing = is_file($absolutePath) ? hash_file('sha256', $absolutePath) : false;
+                        if (!is_string($existing) || !hash_equals($existing, hash('sha256', $pdf))) {
+                            throw new RuntimeException('Ya existe un informe diferente; requiere revisión administrativa.');
+                        }
+                    } elseif (!rename($temporaryPath, $absolutePath)) {
+                        throw new RuntimeException('No se pudo publicar el PDF temporal.');
+                    }
+                    $size = filesize($absolutePath);
+                    if ($size === false) throw new RuntimeException('No se pudo verificar el PDF publicado.');
+                    $changed = $db->execute(
+                        'UPDATE report_generation_batch_items SET status = "completed", storage_key = ?, mime_type = ?, file_size = ?, completed_at = CURRENT_TIMESTAMP, locked_at = NULL WHERE id = ? AND status = "processing" AND attempts = ? AND locked_at = ?',
+                        [$relativeKey, 'application/pdf', $size, (int) $item['id'], (int) $item['attempts'], $item['locked_at']]
+                    );
+                    if ($changed !== 1) throw new RuntimeException('La reserva de informe cambió antes de finalizar.');
+                    return true;
+                });
+                if ($published) $this->refreshBatch((int) $item['batch_id']);
+            } finally {
+                if (is_file($temporaryPath)) @unlink($temporaryPath);
             }
-
-            $relativeKey = 'report_batches/' . (int) $item['batch_id'] . '/pdf/' . $filename;
-            $this->db->execute(
-                'UPDATE report_generation_batch_items SET status = "completed", storage_key = ?, mime_type = ?, file_size = ?, completed_at = CURRENT_TIMESTAMP, locked_at = NULL WHERE id = ? AND status = "processing"',
-                [$relativeKey, 'application/pdf', filesize($absolutePath), (int) $item['id']]
-            );
-            $this->refreshBatch((int) $item['batch_id']);
             return true;
         } catch (Throwable $exception) {
-            $this->failItem((int) $item['id'], (string) $exception->getMessage(), (int) $item['attempts'] < $maxAttempts);
+            $this->failItem((int) $item['id'], (int) $item['attempts'], (string) $item['locked_at'], (string) $exception->getMessage(), (int) $item['attempts'] < $maxAttempts);
             return true;
         }
     }
 
     private function claimNext(int $maxAttempts): ?array
     {
-        $this->db->execute('UPDATE report_generation_batch_items SET status = "queued", locked_at = NULL WHERE status = "processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE)');
+        // Los intentos agotados requieren revisión; no crear un cuarto intento.
+        $expired = $this->db->fetchAll('SELECT id, batch_id FROM report_generation_batch_items WHERE status = "processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE) AND attempts >= ? ORDER BY id LIMIT 10', [$maxAttempts]);
+        foreach ($expired as $row) {
+            $this->db->retryableTransaction(function (Database $db) use ($row, $maxAttempts): void {
+                $changed = $db->execute(
+                    'UPDATE report_generation_batch_items SET status = "failed", locked_at = NULL, error_message = ? WHERE id = ? AND status = "processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE) AND attempts >= ?',
+                    ['La reserva de procesamiento venció al agotarse los intentos. Requiere revisión administrativa.', (int) $row['id'], $maxAttempts]
+                );
+                if ($changed === 1) {
+                    $this->refreshBatch((int) $row['batch_id']);
+                }
+            });
+        }
+        $this->db->execute('UPDATE report_generation_batch_items SET status = "queued", locked_at = NULL WHERE status = "processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE) AND attempts < ?', [$maxAttempts]);
         $item = $this->db->fetch(
             'SELECT i.*, b.report_id, b.company_id, b.process_id, b.format
              FROM report_generation_batch_items i
@@ -140,15 +187,19 @@ final class ReportBatchService
 
         $this->db->execute('UPDATE report_generation_batches SET status = "running", started_at = COALESCE(started_at, CURRENT_TIMESTAMP) WHERE id = ? AND status = "queued"', [(int) $item['batch_id']]);
         $item['attempts'] = (int) $item['attempts'] + 1;
+        $lease = $this->db->fetch('SELECT locked_at FROM report_generation_batch_items WHERE id = ? AND status = "processing" AND attempts = ?', [(int) $item['id'], $item['attempts']]);
+        if (!$lease || empty($lease['locked_at'])) return null;
+        $item['locked_at'] = $lease['locked_at'];
         return $item;
     }
 
-    private function failItem(int $itemId, string $error, bool $retry): void
+    private function failItem(int $itemId, int $attempt, string $lockedAt, string $error, bool $retry): void
     {
-        $this->db->execute(
-            'UPDATE report_generation_batch_items SET status = ?, error_message = ?, locked_at = NULL WHERE id = ? AND status = "processing"',
-            [$retry ? 'queued' : 'failed', mb_substr($error, 0, 500), $itemId]
+        $changed = $this->db->execute(
+            'UPDATE report_generation_batch_items SET status = ?, error_message = ?, locked_at = NULL WHERE id = ? AND status = "processing" AND attempts = ? AND locked_at = ?',
+            [$retry ? 'queued' : 'failed', mb_substr($error, 0, 500), $itemId, $attempt, $lockedAt]
         );
+        if ($changed !== 1) return;
         $item = $this->db->fetch('SELECT batch_id FROM report_generation_batch_items WHERE id = ? LIMIT 1', [$itemId]);
         if (!$retry && $item) {
             $this->refreshBatch((int) $item['batch_id']);
@@ -168,7 +219,9 @@ final class ReportBatchService
             return;
         }
 
-        if ($completed === (int) $batch['total_items']) {
+        // Un lote con un elemento fallido nunca debe producir un ZIP final.
+        // También evita efectos de archivo durante la transacción de reservas.
+        if ($failed === 0 && $completed === (int) $batch['total_items']) {
             $this->createZip($batchId);
             return;
         }

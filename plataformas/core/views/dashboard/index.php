@@ -4,8 +4,8 @@ $macro = is_array($macro ?? null) ? $macro : [];
 ?>
 <section class="dashboard-hero">
     <div class="dashboard-hero-copy">
-        <p class="dashboard-kicker mb-2">Core de plataforma</p>
-        <h1 class="mb-2">Panel operativo</h1>
+        <p class="dashboard-kicker mb-2">Inicio</p>
+        <h1 class="mb-2">Panel de actividad</h1>
         <p class="text-muted mb-0">Revisa tus procesos, entrevistas y avance desde un solo lugar.</p>
     </div>
 </section>
@@ -25,7 +25,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                 <?php foreach ($agenda as $item): ?>
                     <article class="dashboard-agenda-row">
                         <span class="dashboard-agenda-icon <?= $item['kind'] === 'interview' ? 'is-interview' : '' ?>" aria-hidden="true">
-                            <i class="bi <?= e($item['icon']) ?>"></i>
+                            <svg class="mt-icon mt-clock" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2"/></svg>
                         </span>
                         <div class="dashboard-agenda-time">
                             <strong><?= e(date('H:i', strtotime((string) $item['start_at']))) ?></strong>
@@ -44,7 +44,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
             </div>
         <?php else: ?>
             <div class="dashboard-empty-state">
-                <span class="dashboard-empty-icon"><i class="bi bi-calendar2-check"></i></span>
+                <span class="dashboard-empty-icon"><svg class="mt-icon mt-check" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7"/></svg></span>
                 <strong>No hay procesos ni entrevistas para hoy.</strong>
                 <span>La agenda se actualizará cuando existan actividades programadas.</span>
             </div>
@@ -82,7 +82,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                 </div>
                 <div class="dashboard-summary-metrics dashboard-summary-metrics-four">
                     <div class="dashboard-summary-metric is-neutral">
-                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><i class="bi bi-people"></i></span>
+                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><svg class="mt-icon mt-people" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-1a6 5 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8M17 15q5 0 5 6"/></svg></span>
                         <div>
                             <strong><?= (int) ($processOverview['completed_assigned_people'] ?? 0) ?></strong>
                             <span>Personas asignadas</span>
@@ -90,7 +90,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                         </div>
                     </div>
                     <div class="dashboard-summary-metric is-success">
-                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><i class="bi bi-check-circle"></i></span>
+                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><svg class="mt-icon mt-check" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7"/></svg></span>
                         <div>
                             <strong><?= (int) ($processOverview['completed_finished_people'] ?? 0) ?></strong>
                             <span>Personas que completaron todos los tests</span>
@@ -98,7 +98,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                         </div>
                     </div>
                     <div class="dashboard-summary-metric is-warning">
-                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><i class="bi bi-hourglass-split"></i></span>
+                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><svg class="mt-icon mt-clock" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2"/></svg></span>
                         <div>
                             <strong><?= (int) ($peoplePartial ?? 0) ?></strong>
                             <span>Personas con avance parcial</span>
@@ -106,7 +106,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                         </div>
                     </div>
                     <div class="dashboard-summary-metric is-muted">
-                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><i class="bi bi-circle"></i></span>
+                        <span class="dashboard-summary-metric-icon" aria-hidden="true"><svg class="mt-icon mt-clock" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2"/></svg></span>
                         <div>
                             <strong><?= (int) ($processOverview['completed_not_started_people'] ?? 0) ?></strong>
                             <span>Personas sin respuestas</span>
@@ -126,7 +126,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
 
 <section class="card content-panel dashboard-progress-panel" aria-labelledby="progress-title">
     <div class="dashboard-progress-heading">
-        <span class="dashboard-progress-icon" aria-hidden="true"><i class="bi bi-graph-up-arrow"></i></span>
+        <span class="dashboard-progress-icon" aria-hidden="true"><svg class="mt-icon mt-chart" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M8 15v-4M13 15V7M18 15V4"/></svg></span>
         <div>
             <p class="dashboard-kicker mb-1">Seguimiento general</p>
             <h2 id="progress-title" class="h5 fw-bold mb-1">Dashboard de avance</h2>
@@ -142,7 +142,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
         </div>
         <div class="dashboard-progress-metrics">
             <div class="dashboard-progress-metric">
-                <span class="dashboard-progress-metric-icon" aria-hidden="true"><i class="bi bi-check-circle"></i></span>
+                <span class="dashboard-progress-metric-icon" aria-hidden="true"><svg class="mt-icon mt-check" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7"/></svg></span>
                 <div>
                     <span>Personas que completaron el proceso</span>
                     <strong><?= (int) ($peopleCompleted ?? 0) ?></strong>
@@ -151,7 +151,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                 </div>
             </div>
             <div class="dashboard-progress-metric">
-                <span class="dashboard-progress-metric-icon" aria-hidden="true"><i class="bi bi-person"></i></span>
+                <span class="dashboard-progress-metric-icon" aria-hidden="true"><svg class="mt-icon mt-people" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-1a6 5 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8M17 15q5 0 5 6"/></svg></span>
                 <div>
                     <span>Evaluaciones respondidas</span>
                     <strong><?= (int) ($macro['evaluations_answered'] ?? 0) ?></strong>
@@ -160,7 +160,7 @@ $macro = is_array($macro ?? null) ? $macro : [];
                 </div>
             </div>
             <div class="dashboard-progress-metric">
-                <span class="dashboard-progress-metric-icon" aria-hidden="true"><i class="bi bi-graph-up-arrow"></i></span>
+                <span class="dashboard-progress-metric-icon" aria-hidden="true"><svg class="mt-icon mt-chart" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M8 15v-4M13 15V7M18 15V4"/></svg></span>
                 <div>
                     <span>Avance global</span>
                     <strong><?= (int) ($macroProgress ?? 0) ?>%</strong>

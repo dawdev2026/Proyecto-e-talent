@@ -20,7 +20,7 @@ $newRoute = 'evaluation-surveys.form.new';
 
 <section class="card content-panel">
     <?= status_help_button('Estados de la evaluación', "• Borrador: aún se configura y no está disponible para nuevas asignaciones.\n• Activa: puede asignarse conforme a las reglas del proceso.\n• Inactiva: se deshabilitó para nuevas asignaciones; los intentos y el historial existentes se conservan.") ?>
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Formularios disponibles" tabindex="0">
         <table class="table table-hover align-middle app-table app-data-table" data-export-title="<?= e($titleLabel) ?>">
             <thead>
                 <tr>

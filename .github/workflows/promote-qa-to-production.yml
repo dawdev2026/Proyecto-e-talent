@@ -1,35 +1,31 @@
-name: Promote QA to production
+name: Review QA to production
 
 on:
-  workflow_run:
-    workflows: ["QA functional and accessibility validation"]
-    types: [completed]
+  pull_request:
+    branches: [produccion]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  create-production-promotion:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+  review:
+    name: Review QA to production
     runs-on: ubuntu-latest
+    # Configurar revisores obligatorios en 3C. Este trabajo nunca fusiona ni despliega.
+    environment: aprobacion-produccion
+    env:
+      SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_BODY: ${{ github.event.pull_request.body }}
     steps:
-      - name: Create and merge production promotion PR
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify reviewed revision
+        shell: bash
         run: |
           set -euo pipefail
-          repo="${GITHUB_REPOSITORY}"
-          pr_url="$(gh pr list --repo "$repo" --base produccion --head qa --state open --json url --jq '.[0].url')"
-          if [ -z "$pr_url" ]; then
-            gh pr create --repo "$repo" --base produccion --head qa \
-              --title "Promote QA to production" \
-              --body "Promoción automática después de validación QA exitosa."
-          else
-            echo "Open production promotion PR: $pr_url"
-          fi
-          pr_url="$(gh pr list --repo "$repo" --base produccion --head qa --state open --json url --jq '.[0].url')"
-          # The QA workflow has already succeeded, so merge immediately.
-          # `--auto` only queues the PR and requires branch auto-merge rules;
-          # this repository does not enforce those rules on the private plan.
-          gh pr merge "$pr_url" --repo "$repo" --squash
+          [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]]
+          [[ "$GITHUB_HEAD_REF" == qa && "$GITHUB_BASE_REF" == produccion ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf '%s\n' "$PR_BODY" | tr -d '\r' | grep -Ex "Revision-local: $HEAD_SHA $BASE_SHA [0-9a-f]{64}" >/dev/null
+          printf '%s\n' "$PR_BODY" | tr -d '\r' | grep -Ex "QA-local: $HEAD_SHA [0-9a-f]{64}" >/dev/null

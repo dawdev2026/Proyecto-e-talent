@@ -206,7 +206,7 @@ if (!$companyContext && !current_user() && $firstPathSegment !== '' && !in_array
 if ($companyContext) {
     $prefix = trim((string) ($companyContext['url_prefix'] ?? ''), '/');
     $prefixPath = '/' . $prefix;
-    $path = $path === $prefixPath ? '/' : substr($path, strlen($prefixPath)) ?: '/';
+    $path = $path === $prefixPath ? '/' : (substr($path, strlen($prefixPath)) ?: '/');
 }
 
 $file = __DIR__ . $path;
@@ -349,6 +349,20 @@ try {
 
     if ($segments === ['logout']) {
         (new AuthController())->logout();
+        return;
+    }
+
+    if ($segments === ['my-tests', 'media-continuity'] && MediaContinuity::enabled()) {
+        if ($_SERVER['REQUEST_METHOD']==='POST' && ($_POST['operation']??'')==='extend') {
+            MediaContinuity::extend();
+            return;
+        }
+        MediaContinuity::status();
+        return;
+    }
+
+    if ($segments === ['my-tests', 'renew-links']) {
+        AssessmentLinks::renew();
         return;
     }
 

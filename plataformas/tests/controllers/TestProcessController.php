@@ -547,31 +547,17 @@ final class TestProcessController extends Controller
                 redirect(route_url('test-process.review-assignment'));
             }
 
-            $result = $this->processes->reassignUserProcess(
-                $rut,
-                max(0, (int) ($_POST['source_process_id'] ?? 0)),
-                max(0, (int) ($_POST['target_process_id'] ?? 0)),
-                (int) ($currentUser['id'] ?? 0),
-                (string) ($_POST['confirm_delete_answers'] ?? '') === '1',
-                $companyScoped ? $companyId : 0
-            );
-
-            if (!empty($result['ok'])) {
-                flash('success', sprintf(
-                    'Usuario reasignado correctamente desde "%s" hacia "%s". Sesiones nuevas: %d, existentes: %d, respuestas eliminadas: %d.',
-                    (string) ($result['source_process'] ?? 'proceso origen'),
-                    (string) ($result['target_process'] ?? 'proceso destino'),
-                    (int) ($result['sessions_created'] ?? 0),
-                    (int) ($result['sessions_existing'] ?? 0),
-                    (int) ($result['answers_deleted'] ?? 0)
-                ));
-            } elseif (!empty($result['requires_confirmation'])) {
-                flash('warning', 'El usuario tiene respuestas guardadas. Confirma la reasignacion desde la pantalla para eliminar esas respuestas.');
-            } else {
-                flash('danger', (string) ($result['message'] ?? 'No se pudo reasignar el usuario.'));
-            }
-
-            redirect(route_url('test-process.review-assignment') . '?rut=' . urlencode($rut));
+            $review = $this->processes->assignmentReviewByRut($rut, $companyScoped ? $companyId : 0);
+            $source = max(0, (int) ($_POST['source_process_id'] ?? 0));
+            $target = max(0, (int) ($_POST['target_process_id'] ?? 0));
+            $back = route_url('test-process.review-assignment');
+            JointRemoval::handle('move', $source, (int)($review['user']['id'] ?? 0), $back, $back, [
+                'source_process_id'=>$source, 'target_process_id'=>$target, 'rut'=>$rut,
+            ], function () use ($rut,$source,$target,$currentUser,$companyScoped,$companyId): bool {
+                $result = $this->processes->reassignUserProcess($rut,$source,$target,(int)$currentUser['id'],
+                    true,$companyScoped ? $companyId : 0);
+                return !empty($result['ok']);
+            });
         }
 
         $review = null;
@@ -712,13 +698,8 @@ final class TestProcessController extends Controller
         $process = $this->requireProcess($id, 'manage_process_settings');
         verify_csrf();
 
-        if ($this->processes->deleteIfNoResults($id)) {
-            flash('success', 'Proceso eliminado correctamente. Tambien se quitaron sus asignaciones pendientes y configuracion asociada.');
-            redirect(route_url('test-processes'));
-        }
-
-        flash('warning', 'No se puede eliminar el proceso "' . (string) ($process['name'] ?? '') . '" porque existen evaluaciones de usuarios asignados con resultados.');
-        redirect(route_url('test-process.show', $id));
+        JointRemoval::handle('process',$id,0,route_url('test-process.show',$id),route_url('test-processes'),[],
+            fn(): bool=>$this->processes->deleteIfNoResults($id));
     }
 
     public function availableUsers(): void
@@ -788,7 +769,13 @@ final class TestProcessController extends Controller
         $selectedInstrumentIds = $this->processes->selectedInstrumentIds($id);
         $rankingSessions = $this->processRankingSessions($processUsers, $sessions, $instruments, $selectedInstrumentIds);
 
-        $rankingSummaryCache = $this->sessions->summariesForSessions(array_column($rankingSessions, 'id'));
+        $rankingSessionIds = [];
+        foreach ($rankingSessions as $rankingSession) {
+            if (($rankingSession['id'] ?? 0) !== 0) {
+                $rankingSessionIds[] = $rankingSession['id'];
+            }
+        }
+        $rankingSummaryCache = $rankingSessionIds ? $this->sessions->summariesForSessions($rankingSessionIds) : [];
         $ranking = $this->progressRankingSummary->build(
             $rankingSessions,
             function (int $sessionId, array $session) use (&$rankingSummaryCache): array {
@@ -1502,12 +1489,8 @@ final class TestProcessController extends Controller
         verify_csrf();
 
         $userId = (int) ($_POST['user_id'] ?? 0);
-        if ($userId > 0) {
-            $this->processes->removeUser($id, $userId);
-            flash('success', 'Usuario removido del proceso. Sus asignaciones, respuestas y resultados asociados a este proceso fueron eliminados.');
-        }
-
-        redirect(route_url('test-process.show', $id));
+        $back = route_url('test-process.show',$id);
+        JointRemoval::handle('participant',$id,$userId,$back,$back,['user_id'=>$userId]);
     }
 
     public function removeAllUsers(): void
@@ -1517,9 +1500,8 @@ final class TestProcessController extends Controller
         $this->requireProcess($id, TestProcessModel::SUPERVISOR_SESSION_PERMISSION);
         verify_csrf();
 
-        $removed = $this->processes->removeAllUsers($id);
-        flash('success', sprintf('Se quitaron %d usuarios del proceso junto con sus asignaciones, respuestas y resultados asociados.', $removed));
-        redirect(route_url('test-process.show', $id));
+        $back = route_url('test-process.show',$id);
+        JointRemoval::handle('participants',$id,0,$back,$back);
     }
 
     public function cancelSession(): void
@@ -1559,37 +1541,62 @@ final class TestProcessController extends Controller
 
     public function resetSession(): void
     {
-        require_auth();
-        $id = request_secure_id('test_process');
-        $this->requireProcess($id, TestProcessModel::SUPERVISOR_SESSION_PERMISSION);
-        verify_csrf();
-
-        $sessionId = (int) ($_POST['session_id'] ?? 0);
-        if ($sessionId > 0 && $this->processes->resetSession($id, $sessionId)) {
-            flash('success', 'Respuestas eliminadas. La evaluacion quedo disponible para responder nuevamente.');
-        } else {
-            flash('warning', 'No se pudo reiniciar la evaluacion solicitada.');
-        }
-
-        redirect(route_url('test-process.show', $id));
+        $this->confirmAttemptReset(true);
     }
 
     public function resetEvaluationAssignment(): void
+    {
+        $this->confirmAttemptReset(false);
+    }
+
+    private function confirmAttemptReset(bool $test): void
     {
         require_auth();
         $id = request_secure_id('test_process');
         $this->requireProcess($id, TestProcessModel::SUPERVISOR_SESSION_PERMISSION);
         verify_csrf();
-
-        $formId = max(0, (int) ($_POST['form_id'] ?? 0));
-        $userId = max(0, (int) ($_POST['user_id'] ?? 0));
-        if ($this->processes->resetEvaluationAssignment($id, $formId, $userId)) {
-            flash('success', 'Respuestas de la evaluación eliminadas. Quedó disponible para responder nuevamente.');
-        } else {
-            flash('warning', 'No se pudo reiniciar la evaluación solicitada.');
+        $back = route_url('test-process.show', $id);
+        $ticket = is_string($_POST['reset_ticket'] ?? null) ? $_POST['reset_ticket'] : '';
+        $expected = $_SESSION['reset_review'][$ticket] ?? null;
+        unset($_SESSION['reset_review'][$ticket]);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || ($_POST['irreversible'] ?? '') !== 'yes'
+            || ($_POST['decision'] ?? '') !== 'delete' || !$expected || $expected['expires'] <= time()
+            || $expected['test'] !== $test || $expected['process'] !== $id) {
+            flash('warning', 'No se eliminó nada. Vuelve a revisar el intento y confirma la acción.');
+            redirect($back);
+            return;
         }
-
-        redirect(route_url('test-process.show', $id));
+        $attempt = $expected['attempt'];
+        $lock = new AssessmentMediaLock($test ? 'test' : 'evaluation', $attempt);
+        $current = $this->processes->resetTarget($test,$attempt);
+        if (!$current || $expected['snapshot'] !== hash('sha256',json_encode($current,JSON_THROW_ON_ERROR))) {
+            flash('warning', 'El intento cambió o no está disponible. No se eliminó nada.');
+            redirect($back);
+            return;
+        }
+        try {
+            $ok = $test ? $this->processes->resetSession($id,$attempt)
+                : $this->processes->resetEvaluationAssignment($id,(int)$current['activity_id'],(int)$current['user_id'],$attempt);
+        } catch (AttemptResetCancelled | AttemptResetReview $issue) {
+            $review = $issue instanceof AttemptResetReview;
+            error_log('Reinicio individual ' . ($review ? 'por conciliar' : 'cancelado')
+                . ', módulo ' . ($test ? 'tests' : 'evaluaciones') . ', proceso ' . $id
+                . ', intento ' . $attempt . ', administrador ' . (int)$current['actor']
+                . ', causa ' . get_class($issue->getPrevious() ?? $issue));
+            flash('warning', $review
+                ? 'Revisión necesaria. No se pudo confirmar la eliminación completa. No repitas la acción. Solicita verificar el intento y sus archivos.'
+                : 'Se conserva el intento. No se pudo completar el reinicio. Revisa el almacenamiento antes de volver a confirmar.');
+            redirect($back);
+            return;
+        }
+        if ($ok) {
+            error_log('Reinicio individual confirmado. Módulo ' . ($test ? 'tests' : 'evaluaciones')
+                . ', proceso ' . $id . ', intento ' . $attempt . ', administrador ' . (int)$current['actor']);
+            flash('success','Se eliminaron las respuestas y los datos asociados al intento seleccionado.');
+        } else {
+            flash('warning','No se pudo reiniciar el intento seleccionado.');
+        }
+        redirect($back);
     }
 
     public function reopenExpiredEvaluationAssignment(): void
@@ -2151,16 +2158,9 @@ final class TestProcessController extends Controller
                     continue;
                 }
 
-                $rankingSessions[] = [
-                    'id' => 0,
-                    'user_id' => (int) ($user['user_id'] ?? 0),
-                    'user_rut' => (string) ($user['rut'] ?? ''),
-                    'user_name' => (string) ($user['name'] ?? ''),
-                    'instrument_id' => $instrumentId,
-                    'instrument_name' => (string) ($instrument['name'] ?? ''),
-                    'instrument_code' => (string) ($instrument['code'] ?? ''),
-                    'status' => 'missing',
-                ];
+                $rankingSessions[] = ProgressRankingSummaryService::missingSession(
+                    (int) ($user['user_id'] ?? 0), $user, $instrumentId, $instrument
+                );
             }
         }
 

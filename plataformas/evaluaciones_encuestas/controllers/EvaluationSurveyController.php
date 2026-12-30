@@ -693,9 +693,8 @@ final class EvaluationSurveyController extends Controller
             platform_error(404, 'Formulario no encontrado.', ['chips' => ['Evaluaciones']]);
         }
 
-        $this->forms->deleteForm($formId);
-        flash('success', 'Formulario eliminado.');
-        redirect($form['form_type'] === 'survey' ? route_url('evaluation-surveys.surveys') : route_url('evaluation-surveys.assessments'));
+        $back = $form['form_type']==='survey' ? route_url('evaluation-surveys.surveys') : route_url('evaluation-surveys.assessments');
+        JointRemoval::handle('form',$formId,0,$back,$back);
     }
 
     public function duplicateForm(): void
@@ -991,11 +990,19 @@ final class EvaluationSurveyController extends Controller
         // El conjunto de preguntas del intento es servidor-autoritativo. El
         // campo visible_question_ids solo sirve para la interfaz y no participa
         // en validación ni puntuación.
-        $questions = $this->attempts->questionsForAttempt($form, (int) $attempt['id']);
         $remainingSeconds = $this->attempts->remainingSeconds($attempt);
-
+        $processEnded = $processId > 0
+            && empty($processAvailability['allowed'])
+            && in_array((string) ($processAvailability['reason'] ?? ''), ['process_ended', 'closed_now', 'process_not_active'], true);
+        $isDraft = $_SERVER['REQUEST_METHOD'] === 'POST'
+            && ($_POST['evaluation_survey_action'] ?? '') === 'draft'
+            && ($attempt['status'] ?? '') === 'in_progress'
+            && !$processEnded && ($remainingSeconds === null || $remainingSeconds > 0);
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             verify_csrf();
+            $questions = $isDraft
+                ? $this->attempts->draftQuestions($form, $attempt, is_array($_POST['answers'] ?? null) ? $_POST['answers'] : [])
+                : $this->attempts->submissionQuestions($form, $attempt);
             if ((string) ($attempt['status'] ?? '') !== 'in_progress') {
                 if (in_array((string) ($attempt['status'] ?? ''), ['completed', 'expired'], true) && $this->isAjaxRequest()) {
                     $retryAnswers = is_array($_POST['answers'] ?? null) ? $_POST['answers'] : [];
@@ -1004,7 +1011,7 @@ final class EvaluationSurveyController extends Controller
                     $retryActivityRecorded = $this->control->hasEvent((int) $attempt['id'], $retryEvent);
                     if ($retryVerification['verified'] && $retryActivityRecorded) {
                         $resultUrl = $ownerResultHidden ? route_url('my-tests') : route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . $qrResultQuery;
-                        $payload = ['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $retryVerification['answered_count'], 'activity_recorded' => true, 'final_status' => $attempt['status'], 'redirect_url' => $resultUrl];
+                        $payload = ['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $retryVerification['answered_count'], ...MediaContinuity::academicReceipt(false, (int) $attempt['id']), 'activity_recorded' => true, 'final_status' => $attempt['status'], 'redirect_url' => $resultUrl];
                         if (!$ownerResultHidden) { $payload['drawer_url'] = route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . '?drawer=1' . ($qrMode ? '&qr=1' : ''); $payload['drawer_title'] = $form['form_type'] === 'survey' ? 'Encuesta enviada' : 'Resultado evaluación'; $payload['drawer_size'] = 'lg'; }
                         $this->jsonResponse($payload);
                         return;
@@ -1020,9 +1027,6 @@ final class EvaluationSurveyController extends Controller
             // intento. Si termina mientras el usuario responde, este POST debe
             // ser el mismo punto de entrada para guardar respuestas y permitir
             // que el flujo audiovisual finalice video y capturas.
-            $processEnded = $processId > 0
-                && empty($processAvailability['allowed'])
-                && in_array((string) ($processAvailability['reason'] ?? ''), ['process_ended', 'closed_now', 'process_not_active'], true);
             if ($processEnded || $action === 'process_expired') {
                 $this->attempts->saveDraft((int) $attempt['id'], $questions, $answers);
                 $answerVerification = $this->attempts->verifyAnswersForAttempt((int) $attempt['id'], $questions, $answers);
@@ -1039,7 +1043,7 @@ final class EvaluationSurveyController extends Controller
                 $resultUrl = $ownerResultHidden ? route_url('my-tests') : route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . $qrResultQuery;
                 $message = 'El proceso ha finalizado. Se guardarán tus respuestas y la evidencia audiovisual antes de cerrar.';
                 if ($this->isAjaxRequest()) {
-                    $payload = ['ok' => true, 'process_expired' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => $message, 'redirect_url' => $resultUrl];
+                    $payload = ['ok' => true, 'process_expired' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], ...MediaContinuity::academicReceipt(false, (int) $attempt['id']), 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => $message, 'redirect_url' => $resultUrl];
                     if (!$ownerResultHidden) {
                         $payload['drawer_url'] = route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . '?drawer=1' . ($qrMode ? '&qr=1' : '');
                         $payload['drawer_title'] = $form['form_type'] === 'survey' ? 'Encuesta enviada' : 'Resultado evaluación';
@@ -1061,7 +1065,7 @@ final class EvaluationSurveyController extends Controller
                     return;
                 }
                 $attempt = $this->attempts->completeAttempt($form, $attempt, $questions, $answers, 'expired');
-                $this->jsonResponse(['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => 'La evaluación fue cerrada.']);
+                $this->jsonResponse(['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], ...MediaContinuity::academicReceipt(false, (int) $attempt['id']), 'activity_recorded' => $activityRecorded, 'final_status' => 'expired', 'message' => 'La evaluación fue cerrada.']);
                 return;
             }
 
@@ -1081,6 +1085,7 @@ final class EvaluationSurveyController extends Controller
                         'answers_saved' => true,
                         'answers_verified' => true,
                         'answers_saved_count' => $answerVerification['answered_count'],
+                        ...MediaContinuity::academicReceipt(false, (int) $attempt['id']),
                         'activity_recorded' => $activityRecorded,
                         'final_status' => 'expired',
                         'message' => (string) $this->testSettings->evaluationMessages()['expired_message'],
@@ -1100,8 +1105,11 @@ final class EvaluationSurveyController extends Controller
             }
 
             if ($action === 'draft') {
-                $this->attempts->saveDraft((int) $attempt['id'], $questions, $answers);
-                $this->control->record($attempt, 'draft_saved', ['answered_count' => count(array_filter($answers, static fn($answer): bool => is_array($answer) ? (bool) array_filter($answer) : trim((string) $answer) !== ''))]);
+                if (!$this->attempts->saveDraft((int) $attempt['id'], $questions, $answers)) {
+                    $this->jsonResponse(['ok' => false, 'message' => 'El intento ya no admite borradores.'], 409);
+                    return;
+                }
+                $this->control->record($attempt, 'draft_saved', ['answered_count' => $this->attempts->countAnsweredValues($answers)]);
                 if ($this->isAjaxRequest()) {
                     $this->jsonResponse([
                         'ok' => true,
@@ -1125,7 +1133,7 @@ final class EvaluationSurveyController extends Controller
                 $attempt = $this->attempts->completeAttempt($form, $attempt, $questions, $answers, 'completed');
                 if ($this->isAjaxRequest()) {
                     $resultUrl = $ownerResultHidden ? route_url('my-tests') : route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . $qrResultQuery;
-                    $payload = ['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], 'activity_recorded' => $activityRecorded, 'message' => 'Sus respuestas y el registro de actividad han sido guardados con éxito.', 'redirect_url' => $resultUrl];
+                    $payload = ['ok' => true, 'answers_saved' => true, 'answers_verified' => true, 'answers_saved_count' => $answerVerification['answered_count'], ...MediaContinuity::academicReceipt(false, (int) $attempt['id']), 'activity_recorded' => $activityRecorded, 'message' => 'Sus respuestas y el registro de actividad han sido guardados con éxito.', 'redirect_url' => $resultUrl];
                     if (!$ownerResultHidden) { $payload['drawer_url'] = route_url('evaluation-surveys.attempt.result', (int) $attempt['id']) . '?drawer=1' . ($qrMode ? '&qr=1' : ''); $payload['drawer_title'] = $form['form_type'] === 'survey' ? 'Encuesta enviada' : 'Resultado evaluacion'; $payload['drawer_size'] = 'lg'; }
                     $this->jsonResponse($payload);
                     return;
@@ -1150,6 +1158,7 @@ final class EvaluationSurveyController extends Controller
                         'answers_saved' => true,
                         'answers_verified' => true,
                         'answers_saved_count' => $answerVerification['answered_count'],
+                        ...MediaContinuity::academicReceipt(false, (int) $attempt['id']),
                         'activity_recorded' => $activityRecorded,
                         'message' => 'Sus respuestas y el registro de actividad han sido guardados con éxito.',
                         'redirect_url' => $resultUrl,
@@ -1167,6 +1176,7 @@ final class EvaluationSurveyController extends Controller
             redirect(!$ownerResultHidden && $this->isDrawerRequest() ? $resultUrl . '?drawer=1' : $resultUrl);
         }
 
+        $questions = $this->attempts->questionsForAttempt($form, (int) $attempt['id']);
         $takeData = [
             'title' => 'Responder formulario | e-talent',
             'currentPage' => 'evaluation-surveys.assessments',
@@ -1221,11 +1231,34 @@ final class EvaluationSurveyController extends Controller
         if (!$isAdministrativeViewer && !$isOwner) {
             platform_error(403, 'No tienes permiso para ver este resultado.', ['chips' => ['Evaluación', 'Resultado']]);
         }
+        $activityData = [];
+        if ($isAdministrativeViewer && ($form['form_type'] ?? '') === 'assessment'
+            && !(MediaContinuity::enabled() && ($_GET['media_only'] ?? '') === '1')) {
+            $pageSize = 10;
+            $total = $this->control->activityCountForAttempt($attemptId);
+            $pages = max(1, (int) ceil($total / $pageSize));
+            $page = min($pages, max(1, (int) ($_GET['activity_page'] ?? 1)));
+            $activityData = [
+                'controlEvents' => $total ? $this->control->activityForAttemptPage($attemptId, $page, $pageSize) : [],
+                'activityPage' => $page,
+                'activityPages' => $pages,
+                'activityTotal' => $total,
+            ];
+            if ($isDrawer && ($_GET['drawer_fragment'] ?? '') === 'activity') {
+                $this->render('evaluaciones_encuestas/result', $activityData + [
+                    'attempt' => $attempt,
+                    'form' => $form,
+                    'isAdministrativeViewer' => $isAdministrativeViewer,
+                    'resultsVisible' => $isAdministrativeViewer,
+                    'activityFragment' => true,
+                ], null);
+                return;
+            }
+        }
         $questions = $form ? $this->attempts->questionsForAnsweredAttempt($form, $attemptId) : [];
         $answers = $this->attempts->answersForAttempt($attemptId);
         $resultAttemptDetails = [];
         $resultDisplayMode = (string) ($form['result_display_mode'] ?? $attempt['result_display_mode'] ?? 'best_only');
-        $controlEvents = $this->control->eventsForAttempt($attemptId);
         $mediaEvidence = $this->mediaEvidence->evidencesForAttempt($attemptId);
         $audioVisualRisks = $this->mediaEvidence->risksForAttempt($attemptId);
         $screenCaptures = $this->mediaEvidence->screenCapturesForAttempt($attemptId);
@@ -1256,7 +1289,7 @@ final class EvaluationSurveyController extends Controller
             'questions' => $questions,
             'answers' => $answers,
             'resultAttemptDetails' => $resultAttemptDetails,
-            'controlEvents' => $controlEvents,
+            ...$activityData,
             'mediaEvidence' => $mediaEvidence,
             'audioVisualRisks' => $audioVisualRisks,
             'screenCaptures' => $screenCaptures,
@@ -1369,10 +1402,7 @@ final class EvaluationSurveyController extends Controller
             return;
         }
         if ((string) ($attempt['control_mode'] ?? '') === 'supervised_audio_visual' && !in_array($eventType, ['supervised_started', 'audio_visual_consent_accepted'], true)) {
-            $started = false;
-            foreach ($this->control->eventsForAttempt($attemptId) as $event) {
-                if ((string) ($event['event_type'] ?? '') === 'supervised_started') { $started = true; break; }
-            }
+            $started = $this->control->hasSupervisedStart($attemptId);
             $evidence = $this->mediaEvidence->evidenceForAttempt($attemptId);
             if (!$started && empty($evidence['recording_started_at'])) {
                 $this->jsonResponse(['ok' => false, 'reason' => 'not_started']);
@@ -1446,7 +1476,11 @@ final class EvaluationSurveyController extends Controller
                 return;
             }
         }
-        $this->control->record($attempt, $eventType, $metadata, (int) ($_POST['question_id'] ?? 0));
+        $saved = $this->control->record($attempt, $eventType, $metadata, (int) ($_POST['question_id'] ?? 0));
+        if (MediaContinuity::enabled()) {
+            $this->jsonResponse(['ok'=>$saved,'excluded'=>$this->control->activityExcludedByPolicy()]);
+            return;
+        }
         $this->jsonResponse(['ok' => true]);
     }
 
@@ -1454,9 +1488,10 @@ final class EvaluationSurveyController extends Controller
     {
         require_auth(); verify_csrf();
         $operationalSettings = (new PlatformSettingsModel())->operationalSettings();
-        $this->mediaEvidence->purgeExpiredIfDue($operationalSettings['test_evidence_retention_days'] ?? 365);
         $attemptId = request_secure_id('evaluation_survey_attempt');
-        $result = $this->mediaEvidence->setConsent($attemptId, (int) current_user()['id'], (string) ($_POST['consented'] ?? '0') === '1');
+        $mediaLock = new AssessmentMediaLock('evaluation', $attemptId);
+        $result = $this->mediaEvidence->setConsent($attemptId, (int) current_user()['id'], (string) ($_POST['consented'] ?? '0') === '1',
+            max(0, (int) ($_POST['restart_evidence'] ?? 0)));
         if (!empty($result['ok'])) {
             $attempt = $this->mediaEvidence->attempt($attemptId, (int) current_user()['id']);
             if ($attempt) {
@@ -1483,8 +1518,22 @@ final class EvaluationSurveyController extends Controller
     {
         require_auth(); verify_csrf();
         $attemptId = request_secure_id('evaluation_survey_attempt'); $userId = (int) current_user()['id'];
-        $result = $this->mediaEvidence->uploadChunk($attemptId, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), max(0, (int) ($_POST['chunk_number'] ?? -1)), $_FILES['chunk'] ?? [], $_POST['mime_type'] ?? null);
-        if (!empty($result['ok'])) $this->control->record($this->mediaEvidence->attempt($attemptId, $userId) ?: [], 'audio_visual_upload_completed', ['chunk_number' => (int) ($_POST['chunk_number'] ?? 0)]);
+        if (!$this->mediaEvidence->attempt($attemptId, $userId)) {
+            $this->jsonResponse(['ok' => false, 'reason' => 'evidence_not_found'], 404);
+            return;
+        }
+        if (!MediaContinuity::accepts(false,$attemptId,(int)($_POST['evidence_id']??0))) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'media_unavailable'],409);
+            return;
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        $mediaLock = new AssessmentMediaLock('evaluation', $attemptId);
+        $result = $this->mediaEvidence->uploadChunk($attemptId, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), max(0, (int) ($_POST['chunk_number'] ?? -1)), $_FILES['chunk'] ?? [], $_POST['mime_type'] ?? null,
+            isset($_POST['offset']) ? (int) $_POST['offset'] : null);
+        unset($mediaLock);
+        if (!empty($result['ok']) && empty($result['duplicate'])) $this->control->record($this->mediaEvidence->attempt($attemptId, $userId) ?: [], 'audio_visual_upload_completed', ['chunk_number' => (int) ($_POST['chunk_number'] ?? 0)]);
         $this->jsonResponse($result, !empty($result['ok']) ? 200 : 422);
     }
 
@@ -1492,9 +1541,16 @@ final class EvaluationSurveyController extends Controller
     {
         require_auth(); verify_csrf();
         $attemptId = request_secure_id('evaluation_survey_attempt'); $userId = (int) current_user()['id']; $evidenceId = max(0, (int) ($_POST['evidence_id'] ?? 0));
-        $result = $this->mediaEvidence->finalize($attemptId, $userId, $evidenceId, isset($_POST['duration_seconds']) ? max(0, (int) $_POST['duration_seconds']) : null);
+        $mediaLock = new AssessmentMediaLock('evaluation', $attemptId);
+        if (!MediaContinuity::completeSet(false, $attemptId, $evidenceId)) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'incomplete_manifest'],422);
+            return;
+        }
+        $result = $this->mediaEvidence->finalize($attemptId, $userId, $evidenceId, isset($_POST['duration_seconds']) ? max(0, (int) $_POST['duration_seconds']) : null,
+            isset($_POST['chunks_total']) ? (int) $_POST['chunks_total'] : null);
         unset($_SESSION['evaluation_survey_media_operational'][(string) $evidenceId]);
         $this->control->record($this->mediaEvidence->attempt($attemptId, $userId) ?: [], !empty($result['ok']) ? 'audio_visual_upload_completed' : 'audio_visual_upload_failed', ['reason' => $result['reason'] ?? null]);
+        if (!empty($result['ok'])) MediaContinuity::resolved(false, $attemptId, $evidenceId);
         $this->jsonResponse($result, !empty($result['ok']) ? 200 : 422);
     }
 
@@ -1505,6 +1561,13 @@ final class EvaluationSurveyController extends Controller
         $attempt = $this->mediaEvidence->attempt($attemptId, $userId);
         if (!$attempt) { $this->jsonResponse(['ok' => false, 'reason' => 'attempt_not_found'], 404); return; }
         $eventType = (string) ($_POST['event_type'] ?? '');
+        // Solo los acuses del servidor generan estas tres señales de continuidad.
+        if (in_array(preg_replace('/[^a-z0-9_]/', '', strtolower($eventType)),
+            ['media_transfer_pending','media_transfer_received','media_exit_requested',
+             'media_interruption','media_extension_needed','media_extension_granted'], true)) {
+            $this->jsonResponse(['ok'=>false],422);
+            return;
+        }
         $diagnosticEvents = [
             'audio_visual_browser_compatibility', 'audio_visual_canvas_requested', 'audio_visual_canvas_ready',
             'audio_visual_canvas_failed', 'audio_visual_screen_requested', 'audio_visual_screen_failed',
@@ -1517,10 +1580,7 @@ final class EvaluationSurveyController extends Controller
         ];
         $isDiagnosticEvent = in_array($eventType, $diagnosticEvents, true);
         if ((string) ($attempt['control_mode'] ?? '') === 'supervised_audio_visual') {
-            $started = false;
-            foreach ($this->control->eventsForAttempt($attemptId) as $event) {
-                if ((string) ($event['event_type'] ?? '') === 'supervised_started') { $started = true; break; }
-            }
+            $started = $this->control->hasSupervisedStart($attemptId);
             $evidence = $this->mediaEvidence->evidenceForAttempt($attemptId);
             if (!$started && empty($evidence['recording_started_at']) && !$isDiagnosticEvent) {
                 $this->jsonResponse(['ok' => false, 'reason' => 'not_started'], 409);
@@ -1545,9 +1605,25 @@ final class EvaluationSurveyController extends Controller
     {
         require_auth(); verify_csrf();
         $attemptId = request_secure_id('evaluation_survey_attempt'); $userId = (int) current_user()['id'];
-        $result = $this->mediaEvidence->uploadScreenCapture($attemptId, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), (string) ($_POST['capture_source'] ?? ''), max(0, (int) ($_POST['capture_number'] ?? -1)), $_FILES['capture'] ?? [], max(0, (int) ($_POST['question_id'] ?? 0)) ?: null, (string) ($_POST['event_type'] ?? 'periodic'));
+        if (!$this->mediaEvidence->attempt($attemptId, $userId)) {
+            $this->jsonResponse(['ok' => false, 'reason' => 'evidence_not_found'], 404);
+            return;
+        }
+        if (!MediaContinuity::accepts(false,$attemptId,(int)($_POST['evidence_id']??0))) {
+            $this->jsonResponse(['ok'=>false,'reason'=>'media_unavailable'],409);
+            return;
+        }
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        $mediaLock = new AssessmentMediaLock('evaluation', $attemptId);
+        $result = $this->mediaEvidence->uploadScreenCapture($attemptId, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), (string) ($_POST['capture_source'] ?? ''), max(0, (int) ($_POST['capture_number'] ?? -1)), $_FILES['capture'] ?? [], max(0, (int) ($_POST['question_id'] ?? 0)) ?: null, (string) ($_POST['event_type'] ?? 'periodic'),
+            isset($_POST['captured_at']) ? (int) $_POST['captured_at'] : null);
+        unset($mediaLock);
         $captureAttempt = $this->mediaEvidence->attempt($attemptId, $userId) ?: [];
-        if (!empty($result['ok'])) {
+        if (!empty($result['duplicate'])) {
+            // El reenvío ya tiene acuse.
+        } elseif (!empty($result['ok'])) {
             $this->control->record($captureAttempt, 'audio_visual_screen_capture_completed', ['capture_number' => $result['capture_number'], 'source' => $result['source']]);
         } else {
             $this->control->record($captureAttempt, 'audio_visual_upload_failed', ['media_type' => 'screen_capture', 'capture_number' => (int) ($_POST['capture_number'] ?? -1), 'source' => (string) ($_POST['capture_source'] ?? ''), 'reason' => $result['reason'] ?? 'screen_capture_upload_failed']);
@@ -1579,6 +1655,7 @@ final class EvaluationSurveyController extends Controller
     {
         require_auth(); verify_csrf();
         $attemptId = request_secure_id('evaluation_survey_attempt'); $userId = (int) current_user()['id'];
+        $mediaLock = new AssessmentMediaLock('evaluation', $attemptId);
         $saved = $this->mediaEvidence->markChunkUploadFailure($attemptId, $userId, max(0, (int) ($_POST['evidence_id'] ?? 0)), max(0, (int) ($_POST['chunk_number'] ?? -1)), (string) ($_POST['reason'] ?? ''));
         $this->jsonResponse(['ok' => $saved, 'status' => $saved ? 'failed' : 'invalid_media_session'], $saved ? 200 : 422);
     }

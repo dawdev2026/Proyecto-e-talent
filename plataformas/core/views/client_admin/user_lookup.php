@@ -14,6 +14,17 @@ $selectedAnswers = is_array($selectedAnswers ?? null) ? $selectedAnswers : [];
 <?php if (!$assignments): ?><section class="card content-panel"><div class="alert alert-light border mb-0">Este usuario no tiene evaluaciones o tests vinculados a procesos.</div></section><?php else: foreach ($assignments as $assignment): ?>
 <section class="card content-panel mb-3"><div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><div><h2 class="h5 fw-bold mb-1"><?= e((string) ($assignment['process_name'] ?? 'Proceso')) ?></h2><span class="small text-muted"><?= e((string) ($assignment['process_code'] ?? '')) ?></span></div><span class="badge text-bg-light border"><?= e((string) ($assignment['activity_type'] ?? '') === 'test' ? 'Test psicolaboral' : 'Evaluación') ?> · <?= e($labels[(string) ($assignment['status'] ?? '')] ?? labelize((string) ($assignment['status'] ?? ''))) ?></span></div>
     <h3 class="h6 fw-bold"><?= e((string) ($assignment['activity_name'] ?? 'Actividad')) ?></h3>
+    <?php $delivery=$deliveryStates[$assignment['activity_type']][(int)$assignment['record_id']] ?? null; ?>
+    <?php if ($delivery): ?>
+        <div class="mb-2" data-av-summary>
+            <span class="fw-semibold">Evidencia audiovisual</span>
+            <span><?= e($delivery['state']) ?></span>
+            <?php if ($delivery['url']): ?>
+                <a class="btn btn-sm btn-outline-primary" href="<?= e($delivery['url']) ?>"
+                   aria-label="Revisar prórroga de <?= e((string)$assignment['activity_name']) ?> en <?= e((string)$assignment['process_name']) ?>">Revisar prórroga</a>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
     <?php if (!empty($assignment['record_id'])): ?><a class="btn btn-sm btn-outline-primary" aria-label="Ver respuestas de <?= e((string) ($assignment['activity_name'] ?? 'actividad')) ?>" href="<?= e(route_url('client-admin.user-lookup') . '?' . http_build_query(['rut' => $rut, 'activity_id' => (int) $assignment['record_id'], 'activity_type' => (string) $assignment['activity_type']])) ?>"><i class="bi bi-eye me-1"></i>Ver respuestas</a><?php else: ?><p class="text-muted mb-0">La persona aún no ha iniciado esta actividad.</p><?php endif; ?>
 </section>
 <?php endforeach; endif; ?><?php endif; ?>
