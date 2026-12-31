@@ -24,11 +24,11 @@
         <?php endforeach; ?>
     </div>
     <?php if ((int) $preview['users'] > 0): ?>
-        <form method="post" action="<?= e(route_url('company.cleanup-users', (int) $preview['company']['id'])) ?>" class="border border-danger rounded p-3" data-confirm-submit="CONFIRMACIÓN DE BORRADO PERMANENTE\n\nSe eliminarán los usuarios de prueba y toda su información relacionada: pruebas, respuestas, resultados, sesiones, evidencias, evaluaciones, entrevistas, citas, reportes asociados, campos personalizados y códigos de acceso.\n\nNo se puede deshacer. ¿Deseas continuar para esta empresa?">
+        <form method="post" action="<?= e(route_url('company.cleanup-users', (int) $preview['company']['id'])) ?>" class="border border-danger rounded p-3">
             <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
             <label class="form-label fw-semibold" for="confirmation_prefix">Segunda confirmación: escribe exactamente el prefijo <code><?= e($preview['company']['url_prefix']) ?></code></label>
             <input class="form-control mb-3" id="confirmation_prefix" name="confirmation_prefix" autocomplete="off" required>
-            <button type="submit" class="btn btn-danger"><i class="bi bi-trash3 me-1"></i> Confirmar borrado permanente</button>
+            <button type="submit" class="btn btn-danger"><i class="bi bi-trash3 me-1"></i> Revisar inventario</button>
         </form>
     <?php else: ?>
         <div class="alert alert-success mb-0">No hay usuarios de prueba para eliminar en esta empresa.</div>

@@ -21,58 +21,58 @@ $data = $row['data'] ?? [];
     <?php endif; ?>
     <div class="row g-3">
         <div class="col-12 col-lg-4">
-            <label class="form-label">RUT</label>
-            <input class="form-control <?= isset($fieldErrors['rut']) ? 'is-invalid' : '' ?>" name="data[rut]" value="<?= e($data['rut'] ?? '') ?>" maxlength="12" data-rut-input>
-            <?php foreach (($fieldErrors['rut'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-rut" class="form-label">RUT</label>
+            <input class="form-control <?= isset($fieldErrors['rut']) ? 'is-invalid' : '' ?>" id="import-row-rut"<?php if (!empty($fieldErrors['rut'])): ?> aria-invalid="true" aria-describedby="import-row-rut-error"<?php endif; ?> name="data[rut]" value="<?= e($data['rut'] ?? '') ?>" maxlength="12" data-rut-input>
+            <div id="import-row-rut-error"><?php foreach (($fieldErrors['rut'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-4">
-            <label class="form-label">Nombres</label>
-            <input class="form-control <?= isset($fieldErrors['first_names']) ? 'is-invalid' : '' ?>" name="data[first_names]" value="<?= e($data['first_names'] ?? '') ?>">
-            <?php foreach (($fieldErrors['first_names'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-first_names" class="form-label">Nombres</label>
+            <input class="form-control <?= isset($fieldErrors['first_names']) ? 'is-invalid' : '' ?>" id="import-row-first_names"<?php if (!empty($fieldErrors['first_names'])): ?> aria-invalid="true" aria-describedby="import-row-first_names-error"<?php endif; ?> name="data[first_names]" value="<?= e($data['first_names'] ?? '') ?>">
+            <div id="import-row-first_names-error"><?php foreach (($fieldErrors['first_names'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-4">
-            <label class="form-label">Apellidos</label>
-            <input class="form-control <?= isset($fieldErrors['last_names']) ? 'is-invalid' : '' ?>" name="data[last_names]" value="<?= e($data['last_names'] ?? '') ?>">
-            <?php foreach (($fieldErrors['last_names'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-last_names" class="form-label">Apellidos</label>
+            <input class="form-control <?= isset($fieldErrors['last_names']) ? 'is-invalid' : '' ?>" id="import-row-last_names"<?php if (!empty($fieldErrors['last_names'])): ?> aria-invalid="true" aria-describedby="import-row-last_names-error"<?php endif; ?> name="data[last_names]" value="<?= e($data['last_names'] ?? '') ?>">
+            <div id="import-row-last_names-error"><?php foreach (($fieldErrors['last_names'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-6">
-            <label class="form-label">Correo</label>
-            <input class="form-control <?= isset($fieldErrors['email']) ? 'is-invalid' : '' ?>" name="data[email]" value="<?= e($data['email'] ?? '') ?>">
-            <?php foreach (($fieldErrors['email'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-email" class="form-label">Correo</label>
+            <input class="form-control <?= isset($fieldErrors['email']) ? 'is-invalid' : '' ?>" id="import-row-email"<?php if (!empty($fieldErrors['email'])): ?> aria-invalid="true" aria-describedby="import-row-email-error"<?php endif; ?> name="data[email]" value="<?= e($data['email'] ?? '') ?>">
+            <div id="import-row-email-error"><?php foreach (($fieldErrors['email'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-3">
-            <label class="form-label">Sexo</label>
-            <select class="form-select <?= isset($fieldErrors['sex']) ? 'is-invalid' : '' ?>" name="data[sex]">
+            <label for="import-row-sex" class="form-label">Sexo</label>
+            <select class="form-select <?= isset($fieldErrors['sex']) ? 'is-invalid' : '' ?>" id="import-row-sex"<?php if (!empty($fieldErrors['sex'])): ?> aria-invalid="true" aria-describedby="import-row-sex-error"<?php endif; ?> name="data[sex]">
                 <option value="masculino" <?= ($data['sex'] ?? '') === 'masculino' ? 'selected' : '' ?>>Masculino</option>
                 <option value="femenino" <?= ($data['sex'] ?? '') === 'femenino' ? 'selected' : '' ?>>Femenino</option>
                 <option value="no_informado" <?= ($data['sex'] ?? '') === 'no_informado' ? 'selected' : '' ?>>No informado</option>
             </select>
-            <?php foreach (($fieldErrors['sex'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <div id="import-row-sex-error"><?php foreach (($fieldErrors['sex'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-3">
-            <label class="form-label">Fecha nacimiento</label>
-            <input class="form-control <?= isset($fieldErrors['birth_date']) ? 'is-invalid' : '' ?>" type="date" max="<?= e(date('Y-m-d')) ?>" name="data[birth_date]" value="<?= e($data['birth_date'] ?? '') ?>">
-            <?php foreach (($fieldErrors['birth_date'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-birth_date" class="form-label">Fecha nacimiento</label>
+            <input class="form-control <?= isset($fieldErrors['birth_date']) ? 'is-invalid' : '' ?>" type="date" max="<?= e(date('Y-m-d')) ?>" id="import-row-birth_date"<?php if (!empty($fieldErrors['birth_date'])): ?> aria-invalid="true" aria-describedby="import-row-birth_date-error"<?php endif; ?> name="data[birth_date]" value="<?= e($data['birth_date'] ?? '') ?>">
+            <div id="import-row-birth_date-error"><?php foreach (($fieldErrors['birth_date'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-3">
-            <label class="form-label">Edad</label>
-            <input class="form-control <?= isset($fieldErrors['age']) ? 'is-invalid' : '' ?>" type="number" min="0" max="120" name="data[age]" value="<?= e((string) ($data['age'] ?? '')) ?>" data-age-input>
-            <?php foreach (($fieldErrors['age'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-age" class="form-label">Edad</label>
+            <input class="form-control <?= isset($fieldErrors['age']) ? 'is-invalid' : '' ?>" type="number" min="0" max="120" id="import-row-age"<?php if (!empty($fieldErrors['age'])): ?> aria-invalid="true" aria-describedby="import-row-age-error"<?php endif; ?> name="data[age]" value="<?= e((string) ($data['age'] ?? '')) ?>" data-age-input>
+            <div id="import-row-age-error"><?php foreach (($fieldErrors['age'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-6">
-            <label class="form-label">Empresa</label>
-            <input class="form-control <?= isset($fieldErrors['company_name']) ? 'is-invalid' : '' ?>" name="data[company_name]" value="<?= e($data['company_name'] ?? '') ?>">
-            <?php foreach (($fieldErrors['company_name'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-company_name" class="form-label">Empresa</label>
+            <input class="form-control <?= isset($fieldErrors['company_name']) ? 'is-invalid' : '' ?>" id="import-row-company_name"<?php if (!empty($fieldErrors['company_name'])): ?> aria-invalid="true" aria-describedby="import-row-company_name-error"<?php endif; ?> name="data[company_name]" value="<?= e($data['company_name'] ?? '') ?>">
+            <div id="import-row-company_name-error"><?php foreach (($fieldErrors['company_name'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-3">
-            <label class="form-label">Contrasena</label>
-            <input class="form-control <?= isset($fieldErrors['password']) ? 'is-invalid' : '' ?>" name="data[password]" value="<?= e($data['password'] ?? '') ?>">
-            <div class="form-text">Si queda vacia, se usaran los ultimos 4 digitos del RUT.</div>
-            <?php foreach (($fieldErrors['password'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+            <label for="import-row-password" class="form-label">Contrasena</label>
+            <input class="form-control <?= isset($fieldErrors['password']) ? 'is-invalid' : '' ?>" id="import-row-password"<?php if (!empty($fieldErrors['password'])): ?> aria-invalid="true" aria-describedby="import-row-password-error import-row-password-hint"<?php else: ?> aria-describedby="import-row-password-hint"<?php endif; ?> name="data[password]" value="<?= e($data['password'] ?? '') ?>">
+            <div id="import-row-password-hint" class="form-text">Si queda vacia, se usaran los ultimos 4 digitos del RUT.</div>
+            <div id="import-row-password-error"><?php foreach (($fieldErrors['password'] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
         </div>
         <div class="col-12 col-lg-3">
-            <label class="form-label">Activo</label>
-            <select class="form-select" name="data[is_active]">
+            <label for="import-row-is_active" class="form-label">Activo</label>
+            <select class="form-select" id="import-row-is_active" name="data[is_active]">
                 <option value="1" <?= (int) ($data['is_active'] ?? 1) === 1 ? 'selected' : '' ?>>Si</option>
                 <option value="0" <?= (int) ($data['is_active'] ?? 1) === 0 ? 'selected' : '' ?>>No</option>
             </select>
@@ -84,16 +84,16 @@ $data = $row['data'] ?? [];
             $value = $row['field_values'][$fieldId] ?? '';
             ?>
             <div class="col-12 col-lg-6">
-                <label class="form-label"><?= e($field['label']) ?></label>
+                <label for="import-row-custom-<?= $fieldId ?>" class="form-label"><?= e($field['label']) ?></label>
                 <?php if ($field['field_type'] === 'checkbox'): ?>
-                    <select class="form-select <?= isset($fieldErrors[$errorKey]) ? 'is-invalid' : '' ?>" name="field_values[<?= $fieldId ?>]">
+                    <select class="form-select <?= isset($fieldErrors[$errorKey]) ? 'is-invalid' : '' ?>" id="import-row-custom-<?= $fieldId ?>"<?php if (!empty($fieldErrors[$errorKey])): ?> aria-invalid="true" aria-describedby="import-row-custom-<?= $fieldId ?>-error"<?php endif; ?> name="field_values[<?= $fieldId ?>]">
                         <option value="1" <?= $value === '1' ? 'selected' : '' ?>>Si</option>
                         <option value="0" <?= $value !== '1' ? 'selected' : '' ?>>No</option>
                     </select>
                 <?php else: ?>
-                    <input class="form-control <?= isset($fieldErrors[$errorKey]) ? 'is-invalid' : '' ?>" name="field_values[<?= $fieldId ?>]" value="<?= e($value) ?>">
+                    <input class="form-control <?= isset($fieldErrors[$errorKey]) ? 'is-invalid' : '' ?>" id="import-row-custom-<?= $fieldId ?>"<?php if (!empty($fieldErrors[$errorKey])): ?> aria-invalid="true" aria-describedby="import-row-custom-<?= $fieldId ?>-error"<?php endif; ?> name="field_values[<?= $fieldId ?>]" value="<?= e($value) ?>">
                 <?php endif; ?>
-                <?php foreach (($fieldErrors[$errorKey] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?>
+                <div id="import-row-custom-<?= $fieldId ?>-error"><?php foreach (($fieldErrors[$errorKey] ?? []) as $error): ?><div class="invalid-feedback d-block"><?= e($error) ?></div><?php endforeach; ?></div>
             </div>
         <?php endforeach; ?>
     </div>

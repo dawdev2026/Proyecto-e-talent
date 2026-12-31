@@ -8,7 +8,7 @@
 </section>
 
 <section class="card content-panel">
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Informes registrados" tabindex="0">
         <table class="table table-hover align-middle app-table app-data-table" data-export-title="Informes registrados" data-page-length="10">
             <thead>
                 <tr>

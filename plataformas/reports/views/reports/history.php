@@ -7,7 +7,7 @@
 </section>
 
 <section class="card content-panel">
-    <div class="table-responsive">
+    <div class="table-responsive" role="region" aria-label="Historial de informes" tabindex="0">
         <table class="table align-middle mb-0">
             <thead><tr><th>Fecha</th><th>Informe</th><th>Empresa</th><th>Usuario</th><th>Formato</th><th>Estado</th><th>Duración</th></tr></thead>
             <tbody>

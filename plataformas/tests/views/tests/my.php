@@ -68,15 +68,31 @@ $renderProcessPrerequisites = static function (array $activity) use ($componentV
 <section class="page-header">
     <div>
         <p class="text-uppercase text-primary fw-bold small mb-1">Evaluaciones</p>
-        <h1 class="fw-bold mb-1">Evaluaciones Pendientes a Realizar</h1>
+        <h1 class="fw-bold mb-1">Mis evaluaciones</h1>
         <p class="text-muted mb-0">Pruebas asignadas que están disponibles o en curso. <?= status_help_button('Estados de la actividad', "• Asignada / Pendiente: fue asignada y aún no se ha abierto.\n• En curso: hay un intento abierto; puede tener cero respuestas y no representa por sí solo avance respondido.\n• Con respuestas: existe al menos una respuesta no vacía guardada; es una métrica, no un estado del intento.\n• Completada: se envió explícitamente, incluso si no contiene respuestas.\n• Expirada: venció el plazo sin entrega; se informa aparte y no cuenta como completada.\n• Cancelada: la asignación se retiró y se excluye de los totales activos.") ?></p>
     </div>
     <div class="server-clock-card" data-server-clock="<?= $serverNow ?>" data-server-offset="<?= (int) date('Z', $serverNow) ?>">
-        <span><i class="bi bi-clock-history"></i> Hora servidor</span>
+        <span><svg class="mt-icon mt-clock" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2"/></svg> Hora del servidor</span>
         <strong data-server-clock-display><?= e(date('d/m/Y H:i:s', $serverNow)) ?></strong>
     </div>
 </section>
 
+<section class="card content-panel mb-3" data-av-policy aria-labelledby="av-policy-title">
+    <h2 class="h6 fw-bold" id="av-policy-title">Plazos de envío de evidencias</h2>
+    <p class="mb-1">Estos plazos no se aplican a las actividades que no requieren videos ni capturas.</p>
+    <?php if (MediaContinuity::enabled()): ?>
+        <p class="mb-1">Si se interrumpe tu sesión y quedan envíos pendientes, vuelve a ingresar con la misma cuenta en este navegador.
+            Tienes <strong>30 minutos</strong> para reanudar el envío automáticamente.
+            Después necesitas autorización de Administración.
+            El límite total es de <strong>24 horas desde la primera interrupción</strong>, incluidas las prórrogas.</p>
+        <p class="mb-0">Con la sesión activa, el envío continúa aunque termine el proceso. Puedes seguir con tus evaluaciones. Espera al 100 % antes de salir.</p>
+        <ul class="mb-0 mt-2" data-av-windows hidden aria-label="Envíos por actividad" aria-live="off"></ul>
+    <?php else: ?>
+        <p class="mb-1"><strong>La recuperación de envíos está deshabilitada.</strong> Si tu actividad requiere evidencias, mantén la sesión abierta hasta que termine el envío.</p>
+        <p class="mb-0">Cuando la recuperación está habilitada, el plazo automático es de <strong>30 minutos</strong>.
+            Después se requiere autorización de Administración. El límite total es de <strong>24 horas desde la primera interrupción</strong>, incluidas las prórrogas.</p>
+    <?php endif; ?>
+</section>
 <?php
 $pendingPrerequisites = [];
 $hasComponentRequirement = false;
@@ -276,6 +292,7 @@ $pendingAutoStartCanEnter = $pendingAutoStartSession
         <i class="bi bi-check-circle-fill"></i>
         <strong>Has completado todas las evaluaciones y tests asignados. Ahora puedes salir de la plataforma.</strong>
     </div>
+    <div class="my-tests-scroll" tabindex="0" role="region" aria-label="Tabla de mis evaluaciones">
         <table class="table table-hover align-middle app-table app-data-table" data-export-title="Mis evaluaciones" data-export-excel="false" data-export-pdf="false">
             <caption class="visually-hidden">Evaluaciones y pruebas pendientes a realizar o con plazo vencido.</caption>
             <thead>
@@ -446,6 +463,7 @@ $pendingAutoStartCanEnter = $pendingAutoStartSession
                 <?php endforeach; ?>
             </tbody>
         </table>
+    </div>
 </section>
 
 <?php if ($interviewAppointments): ?>

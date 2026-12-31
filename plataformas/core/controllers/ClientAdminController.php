@@ -80,6 +80,7 @@ final class ClientAdminController extends Controller
         $user = null;
         $assignments = [];
         $selectedAnswers = [];
+        $deliveryStates = [];
         $selectedActivityName = '';
         $selectedActivityId = max(0, (int) ($_GET['activity_id'] ?? 0));
         $selectedActivityType = (string) ($_GET['activity_type'] ?? '');
@@ -91,6 +92,9 @@ final class ClientAdminController extends Controller
                 $user = $this->insights->userByRut($rut, $companyId);
                 if ($user) {
                     $assignments = $this->insights->userAssignments((int) $user['id'], $companyId);
+                    if (MediaContinuity::enabled() && !empty($user['is_active'])) {
+                        $deliveryStates=MediaContinuity::lookupStatuses($assignments,(int)$user['id'],$companyId);
+                    }
                     if ($selectedActivityId > 0 && in_array($selectedActivityType, ['test', 'evaluation'], true)) {
                         foreach ($assignments as $assignment) {
                             if ((int) ($assignment['record_id'] ?? 0) === $selectedActivityId
@@ -108,7 +112,7 @@ final class ClientAdminController extends Controller
         $this->render('client_admin/user_lookup', [
             'title' => 'Consultar usuario | e-talent', 'currentPage' => 'client-admin.user-lookup',
             'rut' => $rut, 'user' => $user, 'assignments' => $assignments, 'error' => $error,
-            'selectedActivityId' => $selectedActivityId, 'selectedActivityType' => $selectedActivityType,
+            'deliveryStates'=>$deliveryStates, 'selectedActivityId' => $selectedActivityId, 'selectedActivityType' => $selectedActivityType,
             'selectedActivityName' => $selectedActivityName, 'selectedAnswers' => $selectedAnswers,
         ]);
     }

@@ -9,6 +9,31 @@ $isDtBranding = $companyBrandingId === 4;
 $designSettings = (new PlatformSettingsModel())->designSettings($companyBrandingId > 0 ? $companyBrandingId : null);
 $topbarIconPath = trim((string) ($designSettings['topbar_icon_path'] ?? ''));
 $topbarIconAvailable = $topbarIconPath !== '';
+$metricBrand = !$isDtBranding
+    && in_array(strtolower(trim((string) $designSettings['topbar_name'])), ['', 'e-talent', 'metricatest'], true)
+    && in_array($topbarIconPath, ['', 'assets/img/branding/metricatest_logo_completo_20260915.svg', 'assets/img/branding/metricatest_logo_login_20260915.svg'], true);
+foreach (PlatformSettingsModel::DESIGN_DEFAULTS as $key => $default) {
+    if ((str_ends_with($key, '_color') || str_ends_with($key, '_family') || $key === 'html_favicon_path')
+        && $designSettings[$key] !== $default) {
+        $metricBrand = false;
+        break;
+    }
+}
+// Solo la presentación administrativa de la marca por defecto.
+$metricManagement = $metricBrand && !isset($session) && !isset($attempt)
+    && !isset($appointment) && !isset($remainingSeconds) && empty($assessmentEntryFlow)
+    && (($currentPage === 'test-processes' && isset($process)) || in_array($currentPage, [
+        'users', 'user-fields', 'profiles', 'settings', 'tests', 'tests.assign',
+        'tests.company-assignments', 'tests.progress', 'tests.progress-ranking', 'tests.settings',
+        'tests.ranking-company-assignments', 'test-process.review-assignment', 'test-process.dashboard',
+        'evaluation-surveys.assessments', 'evaluation-surveys.surveys', 'evaluation-surveys.dashboard',
+        'evaluation-surveys.dashboard.results', 'evaluation-surveys.ai.generate', 'evaluation-surveys.ai.settings',
+        'interviews', 'interviews.settings', 'reports.generate', 'reports.company-assignments',
+        'reports.history', 'reports.batches', 'client-admin.user-lookup', 'client-admin.test-progress',
+        'client-admin.evaluation-progress', 'client-admin.test-incidents', 'client-admin.evaluation-incidents',
+        'client-admin.component-reviews', 'client-admin.user-verifications',
+    ], true));
+$metricPage = in_array($currentPage, ['dashboard', 'my-tests', 'companies', 'test-processes', 'users'], true);
 $topbarCompactIconPath = trim((string) ($designSettings['html_favicon_path'] ?? '')) ?: $topbarIconPath;
 $topbarBackgroundHex = (string) ($designSettings['topbar_background_color'] ?? '#ffffff');
 $topbarTextColor = '#ffffff';
@@ -290,11 +315,21 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
     ?>
     <li class="nav-group sidebar-menu-group <?= $isActive ? 'show' : '' ?>">
         <a class="nav-link nav-group-toggle <?= $isActive ? 'active' : '' ?>" href="#<?= e($groupId) ?>" aria-controls="<?= e($groupId) ?>" aria-expanded="<?= $isActive ? 'true' : 'false' ?>">
-            <i class="nav-icon bi <?= e($icon) ?>"></i><span class="sidebar-group-label"><?= e($label) ?></span>
+            <?= match ($groupKey) {
+                'core' => '<svg class="mt-icon mt-gear" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4M9 16v4"/></svg>',
+                'tests' => '<svg class="mt-icon mt-check" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7 12l3 3 7-7"/></svg>',
+                'surveys' => '<svg class="mt-icon mt-report" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h5"/></svg>',
+                'reports' => '<svg class="mt-icon mt-chart" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M8 15v-4M13 15V7M18 15V4"/></svg>',
+                'advance' => '<svg class="mt-icon mt-chart" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18M8 15v-4M13 15V7M18 15V4"/></svg>',
+                'processes' => '<svg class="mt-icon mt-folder" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20"/></svg>',
+                'interviews' => '<svg class="mt-icon mt-chat" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v13H9l-6 4zM7 9h10M7 13h6"/></svg>',
+                'facial-recognition' => '<svg class="mt-icon mt-people" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-1a6 5 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8M17 15q5 0 5 6"/></svg>',
+                default => ''
+            } ?><span class="sidebar-group-label"><?= e($label) ?></span>
         </a>
         <ul class="nav-group-items" id="<?= e($groupId) ?>">
             <?php foreach ($items as $item): ?>
-                <li class="nav-item"><a class="nav-link sidebar-submenu-link <?= e(active($item['page'], $currentPage)) ?>" href="<?= e(route_url($item['route'])) ?>"><i class="nav-icon bi <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span></a></li>
+                <li class="nav-item"><a class="nav-link sidebar-submenu-link <?= e(active($item['page'], $currentPage)) ?>" href="<?= e(route_url($item['route'])) ?>"><span class="mt-submark" aria-hidden="true"></span><span><?= e($item['label']) ?></span></a></li>
             <?php endforeach; ?>
         </ul>
     </li>
@@ -307,7 +342,7 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="<?= e($designSettings['html_meta_description']) ?>">
-    <title><?= e($title ?? $designSettings['html_title']) ?></title>
+    <title><?= e($metricBrand ? str_ireplace('e-talent', 'Metricatest', $title ?? $designSettings['html_title']) : ($title ?? $designSettings['html_title'])) ?></title>
     <?php if ($designSettings['html_favicon_path']): ?>
         <link rel="icon" href="<?= e(url($designSettings['html_favicon_path'])) ?>">
     <?php endif; ?>
@@ -335,7 +370,7 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
     <link href="<?= e(url('assets/coreui/vendors/@coreui/icons/css/free.min.css')) ?>" rel="stylesheet">
     <link href="<?= e(url('assets/css/coreui-adapter.css?v=' . (string) filemtime(__DIR__ . '/../../public/assets/css/coreui-adapter.css'))) ?>" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
-    <link href="https://cdn.jsdelivr.net/npm/datatables.net-bs5@1.13.8/css/dataTables.bootstrap5.min.css" rel="stylesheet">
+    <link href="<?= e(url('assets/vendor/datatables/1.13.8/css/dataTables.bootstrap5.min.css')) ?>" integrity="sha384-ok3J6xA9oQqai5C9ytYveFsBeKgoGk4T+NExsr6hoIKjZdv9SJcmx2mafwUWRNf9" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/datatables.net-buttons-bs5@2.4.2/css/buttons.bootstrap5.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/notyf@3.10.0/notyf.min.css" rel="stylesheet">
     <?php if (!empty($useSelect2)): ?>
@@ -346,17 +381,20 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
         <script>window.AppBackUrl = <?= json_encode(back_url(), JSON_UNESCAPED_SLASHES) ?>; window.FaceChallengeUrl = <?= json_encode(url('reconocimiento-facial/desafio'), JSON_UNESCAPED_SLASHES) ?>; window.AppProjectName = <?= json_encode(trim((string) ($designSettings['topbar_name'] ?? 'e-talent')) ?: 'e-talent', JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;</script>
     <?php endif; ?>
 </head>
-<body style="<?= $designStyle ?>" class="<?= $user ? 'app-body has-app-footer' : 'auth-body' ?>">
+<body style="<?= $designStyle ?>" class="<?= $user ? ('app-body has-app-footer mt-shell' . ($metricBrand ? ' mt-own' : '') . ($metricManagement ? ' mt-work mt-manage' : ($metricPage ? ' mt-work' : ''))) : 'auth-body' ?>">
 <?php if ($user): ?>
+<a class="visually-hidden-focusable app-skip-link" href="#app-main">Saltar al contenido principal</a>
 <div class="sidebar sidebar-dark sidebar-fixed border-end" id="sidebar">
     <div class="sidebar-header border-bottom">
-        <a class="sidebar-brand text-decoration-none" href="<?= e($homeUrl) ?>">
-            <?php if ($topbarIconAvailable): ?><img class="sidebar-brand-full brand-image" src="<?= e(url($topbarIconPath)) ?>" alt="<?= e($designSettings['topbar_name']) ?>"><?php if ($topbarCompactIconPath): ?><img class="sidebar-brand-compact brand-image" src="<?= e(url($topbarCompactIconPath)) ?>" alt="" aria-hidden="true"><?php endif; ?><?php else: ?><span class="sidebar-brand-full d-flex align-items-center gap-2"><span class="brand-mark"><i class="bi bi-shield-check"></i></span><?= e($designSettings['topbar_name']) ?></span><span class="sidebar-brand-compact brand-mark" aria-hidden="true"><i class="bi bi-shield-check"></i></span><?php endif; ?>
+        <a class="sidebar-brand text-decoration-none" aria-label="<?= e($metricBrand ? 'Metricatest' : ($designSettings['topbar_name'] ?: 'Inicio')) ?>" href="<?= e($homeUrl) ?>">
+            <?php if ($metricBrand): ?>
+                <span class="mt-brand"><svg class="symbol" viewBox="0 0 160 160" aria-hidden="true"><g transform="translate(8 8)">    <rect width="144" height="144" rx="38" fill="#536B49"/>    <rect x="12" y="12" width="120" height="120" rx="31" fill="#3F5237" opacity=".35"/>    <path d="M36 93V66c0-6 5-11 11-11h8v38H36Z" fill="#FFFFFF"/>    <path d="M62 93V48c0-6 5-11 11-11h8v56H62Z" fill="#D7E3CD"/>    <path d="M88 93V29c0-6 5-11 11-11h8v75H88Z" fill="#FFFFFF"/>    <path d="m27 88 33 32 63-65" fill="none" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>  </g></svg><span>Metricatest</span></span>
+            <?php elseif ($topbarIconAvailable): ?><img class="sidebar-brand-full brand-image" src="<?= e(url($topbarIconPath)) ?>" alt="<?= e($designSettings['topbar_name']) ?>"><?php if ($topbarCompactIconPath): ?><img class="sidebar-brand-compact brand-image" src="<?= e(url($topbarCompactIconPath)) ?>" alt="" aria-hidden="true"><?php endif; ?><?php else: ?><span class="sidebar-brand-full d-flex align-items-center gap-2"><span class="brand-mark"><i class="bi bi-shield-check"></i></span><?= e($designSettings['topbar_name']) ?></span><span class="sidebar-brand-compact brand-mark" aria-hidden="true"><i class="bi bi-shield-check"></i></span><?php endif; ?>
         </a>
         <button class="btn-close d-lg-none" type="button" data-coreui-theme="dark" aria-label="Cerrar menú" data-sidebar-close></button>
     </div>
     <ul class="sidebar-nav" data-coreui="navigation" data-simplebar>
-        <li class="nav-item"><a class="nav-link <?= e(active($homeRoute, $currentPage)) ?>" href="<?= e($homeUrl) ?>"><i class="nav-icon bi bi-house-door"></i><span>Inicio</span></a></li>
+        <li class="nav-item"><a class="nav-link <?= e(active($homeRoute, $currentPage)) ?>" href="<?= e($homeUrl) ?>"><svg class="mt-icon mt-home" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10h-6v-6H9v6H3z"/></svg><span>Inicio</span></a></li>
         <?php $renderSidebarGroup($coreMenuLabel, $coreMenuIcon, $coreMenuItems, 'core'); ?>
         <?php $renderSidebarGroup((string) ($user['role'] ?? '') === 'usuario' ? 'Mis Evaluaciones' : 'Evaluaciones Psicométricas', 'bi-clipboard-check', $testsMenuItems, 'tests'); ?>
         <?php $renderSidebarGroup('Encuestas y Evaluaciones', 'bi-ui-checks-grid', $evaluationSurveysMenuItems, 'surveys'); ?>
@@ -367,33 +405,55 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
         <?php $renderSidebarGroup('Entrevistas', 'bi-camera-video', $interviewsMenuItems, 'interviews'); ?>
         <?php $renderSidebarGroup('Reconocimiento Facial', 'bi-person-bounding-box', $facialRecognitionMenuItems, 'facial-recognition'); ?>
         <?php foreach ($componentValidationMenuItems as $item): ?>
-            <li class="nav-item"><a class="nav-link <?= e(active($item['page'], $currentPage)) ?>" href="<?= e(route_url($item['route'])) ?>"><i class="nav-icon bi <?= e($item['icon']) ?>"></i><span><?= e($item['label']) ?></span></a></li>
+            <li class="nav-item"><a class="nav-link <?= e(active($item['page'], $currentPage)) ?>" href="<?= e(route_url($item['route'])) ?>"><span class="mt-submark" aria-hidden="true"></span><span><?= e($item['label']) ?></span></a></li>
         <?php endforeach; ?>
     </ul>
 </div>
 <div class="wrapper d-flex flex-column min-vh-100">
 <header class="header header-sticky p-0 mb-4" style="--topbar-text: <?= e($topbarTextColor) ?>">
-    <div class="container-fluid border-bottom px-4"><button class="header-toggler" type="button" aria-label="Colapsar menú" aria-expanded="true" data-sidebar-toggle><i class="bi bi-layout-sidebar-inset"></i></button><div class="ms-auto d-flex align-items-center gap-2"><button class="btn btn-link header-toggler theme-toggle" type="button" aria-label="Cambiar tema"><i class="bi bi-moon-stars"></i></button><div class="dropdown user-menu"><button class="btn btn-link d-flex align-items-center gap-2 text-decoration-none" type="button" data-coreui-toggle="dropdown" aria-expanded="false"><span class="user-avatar" aria-hidden="true"><?= e($userInitials) ?></span><span class="topbar-user-name <?= in_array((string) ($user['role'] ?? ''), ['usuario', 'company_admin'], true) ? '' : 'd-none d-md-inline' ?>" style="display:inline-block;color:<?= e($topbarTextColor) ?> !important" title="<?= e($user['name']) ?>"><?= e($user['name']) ?></span><i class="bi bi-chevron-down"></i></button><ul class="dropdown-menu dropdown-menu-end app-nav-dropdown"><li><span class="dropdown-item-text user-menu-meta"><?= e($user['profile_name'] ?: 'Sin perfil') ?><?= $user['company_name'] ? ' · ' . e($user['company_name']) : '' ?></span></li><li><a class="dropdown-item" href="<?= e(route_url('logout')) ?>"><i class="bi bi-box-arrow-right me-2"></i>Cerrar sesión</a></li></ul></div></div></div>
+    <div class="container-fluid border-bottom px-4"><button class="header-toggler" type="button" aria-label="Colapsar menú" aria-expanded="true" data-sidebar-toggle aria-controls="sidebar"><svg class="mt-icon mt-menu" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M3 12h13M3 19h18"/></svg></button><div class="ms-auto d-flex align-items-center gap-2"><button class="btn btn-link header-toggler theme-toggle" type="button" aria-label="Cambiar tema"><svg class="mt-icon mt-moon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/></svg><svg class="mt-icon mt-sun" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button><div class="dropdown user-menu"><button class="btn btn-link d-flex align-items-center gap-2 text-decoration-none" type="button" aria-label="Menú de cuenta<?= !empty($user['name']) ? ' de ' . e($user['name']) : '' ?>" data-coreui-toggle="dropdown" aria-expanded="false"><span class="user-avatar" aria-hidden="true"><?= e($userInitials) ?></span><span class="topbar-user-name <?= in_array((string) ($user['role'] ?? ''), ['usuario', 'company_admin'], true) ? '' : 'd-none d-md-inline' ?>" style="display:inline-block;color:<?= $metricBrand ? 'var(--mt-ink)' : e($topbarTextColor) ?> !important" title="<?= e($user['name']) ?>"><?= e($user['name']) ?></span><i class="bi bi-chevron-down"></i></button><ul class="dropdown-menu dropdown-menu-end app-nav-dropdown"><li><span class="dropdown-item-text user-menu-meta"><?= e($user['profile_name'] ?: 'Sin perfil') ?><?= $user['company_name'] ? ' · ' . e($user['company_name']) : '' ?></span></li><li><a class="dropdown-item" data-media-logout href="<?= e(route_url('logout')) ?>"><i class="bi bi-box-arrow-right me-2"></i>Cerrar sesión</a></li></ul></div></div></div>
     <div class="container-fluid px-4"><nav aria-label="breadcrumb"><ol class="breadcrumb my-0 py-3"><?php foreach ($breadcrumbTrail as $index => $crumb): ?><?php $isLast = $index === array_key_last($breadcrumbTrail); ?><li class="breadcrumb-item <?= $isLast ? 'active' : '' ?>" <?= $isLast ? 'aria-current="page"' : '' ?>><?php if (!$isLast && $crumb['route']): ?><a href="<?= e(route_url($crumb['route'])) ?>"><?= $crumb['icon'] ? '<i class="bi ' . e($crumb['icon']) . ' me-1"></i>' : '' ?><?= e($crumb['label']) ?></a><?php else: ?><?= e($crumb['label']) ?><?php endif; ?></li><?php endforeach; ?></ol></nav></div>
 </header>
 <?php endif; ?>
 
-<main class="<?= $user ? 'body flex-grow-1 px-4 app-shell' : 'auth-shell' ?>">
+<main<?php if ($user): ?> id="app-main" tabindex="-1"<?php endif; ?> class="<?= $user ? 'body flex-grow-1 px-4 app-shell' : 'auth-shell' ?>">
     <div class="<?= $user ? 'container-fluid px-lg-4' : 'container' ?>">
         <?php foreach (flashes() as $message): ?>
+            <?php if ($message['type'] === 'joint_removal_cancelled'): ?>
+                <div class="alert alert-info" data-inline-alert data-joint-cancelled>
+                    <span><?= e($message['message']) ?></span>
+                    <span role="status" aria-live="polite" aria-atomic="true"></span>
+                </div>
+                <?php continue; ?>
+            <?php endif; ?>
+            <?php if ($message['type'] === 'joint_removal_review'): ?>
+                <div class="alert alert-warning" role="alert" data-inline-alert>
+                    <?= e($message['message']) ?>
+                </div>
+                <?php continue; ?>
+            <?php endif; ?>
             <div data-app-message data-type="<?= e($message['type']) ?>" hidden>
                 <?= e($message['message']) ?>
             </div>
         <?php endforeach; ?>
 
         <?= $content ?>
+        <?php if ($user && MediaContinuity::enabled()): ?>
+        <script>
+        // Una marca anterior al registro del manejador no valida los componentes.
+        document.querySelectorAll('form[data-audio-visual-mode="1"] [data-audio-visual-consent]:enabled').forEach(function (box) {
+            box.disabled = true;
+            box.dataset.awaitingConsentHandler = '1';
+        });
+        </script>
+        <?php endif; ?>
     </div>
 </main>
 <?php if ($user): ?></div><?php endif; ?>
 
 <?php if ($user): ?>
 <footer class="app-footer" aria-label="Información de la plataforma">
-    <span><?= e(trim((string) ($designSettings['topbar_name'] ?? 'Metricatest')) ?: 'Metricatest') ?></span>
+    <span><?= e($metricBrand ? 'Metricatest' : (trim((string) ($designSettings['topbar_name'] ?? 'Metricatest')) ?: 'Metricatest')) ?></span>
     <span>&copy; <?= e((string) date('Y')) ?> Todos los derechos reservados.</span>
 </footer>
 <?php endif; ?>
@@ -432,13 +492,26 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
     </div>
 </aside>
 
-<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="<?= e(url('assets/js/vendor/jquery-3.7.1.min.js')) ?>" integrity="sha256-/JqT3SQfawRcv/BIHPThkBvs0OEvtFFmqPF/lYI/Cxo="></script>
 <script src="<?= e(url('assets/coreui/vendors/@coreui/coreui/js/coreui.bundle.min.js')) ?>"></script>
 <script src="<?= e(url('assets/coreui/vendors/simplebar/js/simplebar.min.js')) ?>"></script>
+<script>
+// CoreUI ya gestionó esta tecla en el menú de cuenta. Bootstrap comparte el
+// selector .dropdown-menu, pero aquí no existe un disparador data-bs-toggle.
+document.addEventListener('keydown', function (event) {
+    if (!event.defaultPrevented || !event.cancelBubble) return;
+    if (!['Escape', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    if (event.target instanceof Element && event.target.closest(
+        '.user-menu > [data-coreui-toggle="dropdown"] + .dropdown-menu [data-media-logout]'
+    )) {
+        event.stopImmediatePropagation();
+    }
+}, true);
+</script>
 <!-- Bootstrap se conserva para la API data-bs-* utilizada por las vistas existentes. -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/datatables.net@1.13.8/js/jquery.dataTables.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/datatables.net-bs5@1.13.8/js/dataTables.bootstrap5.min.js"></script>
+<script src="<?= e(url('assets/vendor/datatables/1.13.8/js/jquery.dataTables.min.js')) ?>" integrity="sha384-Udt767MMeKelGRBxaCfxX88YDLbViYdQ7T/gkRoB197Jf+OviZ+lsaRAOpS/MIjf"></script>
+<script src="<?= e(url('assets/vendor/datatables/1.13.8/js/dataTables.bootstrap5.min.js')) ?>" integrity="sha384-PgPBH0hy6DTJwu7pTf6bkRqPlf/+pjUBExpr/eIfzszlGYFlF9Wi9VTAJODPhgCO"></script>
 <script src="https://cdn.jsdelivr.net/npm/datatables.net-buttons@2.4.2/js/dataTables.buttons.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/datatables.net-buttons-bs5@2.4.2/js/buttons.bootstrap5.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
@@ -453,6 +526,14 @@ $renderSidebarGroup = static function (string $label, string $icon, array $items
 <script src="https://cdn.jsdelivr.net/npm/tinymce@7/tinymce.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tinymce/tinymce-jquery@2/dist/tinymce-jquery.min.js"></script>
 <script src="<?= e(url('assets/js/vendor/jquery.rut.local.js')) ?>"></script>
+<script src="<?= e(url('assets/js/assessment-links.js?v=' . (string) filemtime(__DIR__ . '/../../public/assets/js/assessment-links.js'))) ?>"></script>
+<?php if (ProgressiveMedia::enabled()): ?>
+<?php if ($user && MediaContinuity::enabled()): ?>
+<div hidden id="av-continuity" data-partition="<?= e(MediaContinuity::partition()) ?>" data-url="<?= e(route_url('my-tests') . '/media-continuity') ?>"
+     data-csrf="<?= e(csrf_token()) ?>" data-resume="<?= empty($_SESSION['av_transfers']) && empty($_SESSION['av_received']) ? '0' : '1' ?>"></div>
+<?php endif; ?>
+<script <?= MediaContinuity::enabled() ? 'data-av-maintain' : '' ?> src="<?= e(url('assets/js/assessment-outbox.js?v=' . (string) filemtime(__DIR__ . '/../../public/assets/js/assessment-outbox.js'))) ?>"></script>
+<?php endif; ?>
 <script src="<?= e(url('assets/js/app.js?v=' . (string) filemtime(__DIR__ . '/../../public/assets/js/app.js'))) ?>"></script>
 <?php if (strpos((string) ($currentPage ?? ''), 'facial-recognition.') === 0 || !empty($assessmentEntryFlow)): ?>
 <script>
@@ -476,18 +557,74 @@ window.HumanLivenessAssets = {
 <?php endif; ?>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+    // Un solo mensaje, también visible sin JavaScript. No mover el foco.
+    document.querySelectorAll('[data-joint-cancelled]').forEach(function (notice) {
+        const message = notice.firstElementChild;
+        const status = notice.querySelector('[role="status"]');
+        if (message && status && message !== status) {
+            requestAnimationFrame(function () { status.appendChild(message); });
+        }
+    });
+    const grid = document.querySelector('[data-my-tests-panel] .my-tests-scroll');
+    if (grid) {
+        grid.addEventListener('focusin', function (event) {
+            const target = event.target;
+            if (target === grid) return;
+            requestAnimationFrame(function () {
+                if (document.activeElement !== target) return;
+                const region = grid.getBoundingClientRect();
+                const item = target.getBoundingClientRect();
+                const right = item.right - region.right + 6;
+                const left = item.left - region.left - 6;
+                if (right > 0) grid.scrollLeft += right;
+                else if (left < 0) grid.scrollLeft += left;
+            });
+        });
+    }
+    const skipLink = document.querySelector('.app-skip-link');
+    const mainContent = document.getElementById('app-main');
+    if (skipLink && mainContent) {
+        // No añadir un cambio de fragmento al historial de la evaluación.
+        skipLink.addEventListener('click', function (event) {
+            event.preventDefault();
+            mainContent.focus({ preventScroll: true });
+            window.scrollTo(0, 0);
+        });
+    }
     const sidebar = document.getElementById('sidebar');
     const sidebarToggle = document.querySelector('[data-sidebar-toggle]');
+    const narrowMenu = window.matchMedia('(max-width: 991.98px)');
     const updateSidebarToggle = function () {
         if (!sidebarToggle) {
             return;
         }
-        const collapsed = document.documentElement.classList.contains('sidebar-collapsed');
+        const collapsed = narrowMenu.matches ? !sidebar?.classList.contains('show')
+            : document.documentElement.classList.contains('sidebar-collapsed');
+        if (sidebar) sidebar.inert = narrowMenu.matches && collapsed;
         sidebarToggle.setAttribute('aria-label', collapsed ? 'Expandir menú' : 'Colapsar menú');
         sidebarToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     };
+    const syncMobileMenu = function () {
+        if (!narrowMenu.matches || !sidebarToggle || !sidebar) return;
+        const open = sidebar.classList.contains('show');
+        const previous = sidebarToggle.getAttribute('aria-expanded') === 'true';
+        updateSidebarToggle();
+        if (open === previous) return;
+        if (open && document.activeElement === sidebarToggle) {
+            sidebar.querySelector('[data-sidebar-close]')?.focus({preventScroll: true});
+        } else if (!open && (sidebar.contains(document.activeElement) || document.activeElement === document.body)) {
+            sidebarToggle.focus({preventScroll: true});
+        }
+    };
+    const setMobileMenu = function (open) {
+        if (!narrowMenu.matches || !sidebar || !window.coreui?.Sidebar) return;
+        const control = window.coreui.Sidebar.getOrCreateInstance(sidebar);
+        if (open) control.show();
+        else control.hide();
+        syncMobileMenu();
+    };
     if (sidebarToggle) {
-        sidebarToggle.addEventListener('click', function () {
+        sidebarToggle.addEventListener('click', function (event) {
             if (window.matchMedia('(min-width: 992px)').matches) {
                 const collapsed = !document.documentElement.classList.contains('sidebar-collapsed');
                 document.documentElement.classList.toggle('sidebar-collapsed', collapsed);
@@ -495,18 +632,44 @@ document.addEventListener('DOMContentLoaded', function () {
                 updateSidebarToggle();
                 return;
             }
-            if (sidebar && window.coreui && window.coreui.Sidebar) {
-                window.coreui.Sidebar.getOrCreateInstance(sidebar).toggle();
+            const open = !sidebar?.classList.contains('show');
+            // Al abrir durante una transición, CoreUI puede seguir escuchando
+            // clics exteriores en document. El mismo clic no debe cerrar el menú.
+            if (open && narrowMenu.matches && sidebar && window.coreui?.Sidebar) {
+                const account = document.querySelector('.user-menu [data-coreui-toggle="dropdown"][aria-expanded="true"]');
+                if (account) window.coreui.Dropdown?.getInstance(account)?.hide();
+                event.stopPropagation();
             }
+            setMobileMenu(open);
         });
     }
     document.querySelectorAll('[data-sidebar-close]').forEach(function (button) {
         button.addEventListener('click', function () {
-            if (sidebar && window.coreui && window.coreui.Sidebar) {
-                window.coreui.Sidebar.getOrCreateInstance(sidebar).toggle();
-            }
+            setMobileMenu(false);
         });
     });
+    if (sidebar && sidebarToggle) {
+        sidebar.querySelectorAll('.nav-link').forEach(function (link) {
+            const label = link.textContent.trim();
+            if (label && !link.hasAttribute('aria-label')) link.setAttribute('aria-label', label);
+            if (label && !link.title) link.title = label;
+            if (link.classList.contains('active') && !link.classList.contains('nav-group-toggle')) {
+                link.setAttribute('aria-current', 'page');
+            }
+        });
+        // CoreUI cierra en mousedown. Evitar que la acción predeterminada del
+        // fondo quite después el foco que acaba de volver al disparador.
+        sidebar.parentElement.addEventListener('mousedown', function (event) {
+            if (narrowMenu.matches && event.button === 0 && sidebar.classList.contains('show')
+                && event.target.parentElement === sidebar.parentElement
+                && event.target.classList.contains('sidebar-backdrop')) {
+                event.preventDefault();
+            }
+        }, true);
+        // También sincroniza el cierre por fondo o cambio de tamaño iniciado por CoreUI.
+        new MutationObserver(syncMobileMenu).observe(sidebar, {attributes: true, attributeFilter: ['class']});
+        narrowMenu.addEventListener('change', updateSidebarToggle);
+    }
     updateSidebarToggle();
 });
 </script>

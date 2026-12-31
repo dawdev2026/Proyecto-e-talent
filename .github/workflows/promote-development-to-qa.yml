@@ -1,43 +1,30 @@
-name: Promote development to QA
+name: Review development to QA
 
 on:
-  push:
-    branches: [development]
+  pull_request:
+    branches: [qa]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions:
-  contents: write
-  pull-requests: write
-  checks: read
+  contents: read
 
 jobs:
-  create-qa-promotion:
+  review:
+    name: Review development to QA
     runs-on: ubuntu-latest
+    # Configurar revisores obligatorios en 3C. Este trabajo nunca fusiona ni despliega.
+    environment: aprobacion-qa
+    env:
+      SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_BODY: ${{ github.event.pull_request.body }}
     steps:
-      - name: Create or update promotion PR
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify reviewed revision
+        shell: bash
         run: |
           set -euo pipefail
-          repo="${GITHUB_REPOSITORY}"
-          ahead_by="$(gh api "repos/$repo/compare/qa...development" --jq '.ahead_by')"
-          if [ "$ahead_by" -eq 0 ]; then
-            echo 'development and qa are already synchronized.'
-            exit 0
-          fi
-          pr_url="$(gh pr list --repo "$repo" --base qa --head development --state open --json url --jq '.[0].url')"
-          if [ -z "$pr_url" ]; then
-            pr_url="$(gh pr create --repo "$repo" --base qa --head development \
-              --title "Promote development to QA" \
-              --body "Promotion automática. Las validaciones QA se ejecutan manualmente después de actualizar el servidor QA.")"
-          fi
-          gh pr edit "$pr_url" --repo "$repo" --add-label "promotion" || true
-          head_sha="$(gh pr view "$pr_url" --repo "$repo" --json headRefOid --jq '.headRefOid')"
-          for attempt in $(seq 1 30); do
-            check_state="$(gh api "repos/$repo/commits/$head_sha/check-runs" --paginate --jq '[.check_runs[] | select(.name != "create-qa-promotion" and .name != "Promote development to QA / create-qa-promotion")] | if length == 0 then "pending" elif any(.status != "completed") then "pending" elif any(.conclusion != "success" and .conclusion != "skipped") then "failure" else "success" end')"
-            case "$check_state" in
-              success) break ;;
-              failure) echo 'A required check failed.' >&2; exit 1 ;;
-              *) [ "$attempt" -lt 30 ] || { echo 'Timed out waiting for required checks.' >&2; exit 1; }; sleep 10 ;;
-            esac
-          done
-          gh pr merge "$pr_url" --repo "$repo" --squash
+          [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]]
+          [[ "$GITHUB_HEAD_REF" == development && "$GITHUB_BASE_REF" == qa ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf '%s\n' "$PR_BODY" | tr -d '\r' | grep -Ex "Revision-local: $HEAD_SHA $BASE_SHA [0-9a-f]{64}" >/dev/null

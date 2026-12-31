@@ -67,20 +67,44 @@ final class EvaluationSurveyMediaEvidenceModel
         $this->db->execute('DELETE FROM evaluation_survey_media_evidence WHERE attempt_id = ?', [$attemptId]);
     }
 
-    public function setConsent(int $attemptId, int $userId, bool $consented): array
+    public function setConsent(int $attemptId, int $userId, bool $consented, int $restart = 0): array
     {
         $attempt = $this->attempt($attemptId, $userId);
         if (!$attempt || !$this->isAudioVisualMode((string) ($attempt['control_mode'] ?? ''))) return ['ok' => false, 'reason' => 'mode_not_enabled'];
+        $existing = $this->evidenceForAttempt((int) $attempt['id']);
         if (!$consented) {
+            if ($existing && !in_array($existing['status'], ['pending','not_consented'], true)) {
+                return ['ok' => false, 'reason' => 'consent_required'];
+            }
             $evidence = $this->upsertEvidence($attempt, 'not_consented', 'consent_required', 'El usuario no aceptó la captura audiovisual.');
             return ['ok' => false, 'reason' => 'consent_required', 'evidence_id' => (int) ($evidence['id'] ?? 0)];
         }
-        $existing = $this->evidenceForAttempt((int) $attempt['id']);
-        $evidence = ($existing && $this->reopenedAfterEvidence((int) $attempt['id'], $existing))
-            ? $this->createEvidenceSegment($attempt, (int) ($existing['segment_number'] ?? 1) + 1)
-            : $this->upsertEvidence($attempt, 'recording', null, null);
+        $reopened = $existing && $this->reopenedAfterEvidence($attemptId, $existing);
+        if ($restart > 0 && (!$existing || $restart !== (int) $existing['id'] || !ProgressiveMedia::enabled()
+            || !in_array($existing['status'], ['recording','uploading'], true))) {
+            return ['ok' => false, 'reason' => 'invalid_segment'];
+        }
+        if ($existing && !$reopened && in_array($existing['status'], ['saved','processing','partial','failed'], true)) {
+            return ['ok' => false, 'reason' => 'evidence_closed'];
+        }
+        if ($restart || $reopened) {
+            $evidence = $this->db->transaction(function (Database $db) use ($restart, $existing, $attempt): array {
+                if ($restart) {
+                    $updated = $db->execute("UPDATE evaluation_survey_media_evidence SET status='failed', failure_code='interrupted',
+                        failure_reason='Grabación interrumpida al recargar', updated_at=NOW()
+                        WHERE id=? AND status IN ('recording','uploading')", [$restart]);
+                    if (!$updated) {
+                        throw new RuntimeException('El segmento cambió antes de la reanudación.');
+                    }
+                }
+                return $this->createEvidenceSegment($attempt, (int) $existing['segment_number'] + 1);
+            });
+        } else {
+            $evidence = $existing && in_array($existing['status'], ['recording','uploading'], true)
+                ? $existing : $this->upsertEvidence($attempt, 'recording', null, null);
+        }
         $this->db->execute('UPDATE evaluation_survey_media_evidence SET consented_at=COALESCE(consented_at,NOW()), updated_at=NOW() WHERE id=?', [(int) $evidence['id']]);
-        return ['ok' => true, 'evidence_id' => (int) $evidence['id'], 'upload_failure_policy' => (string) ($attempt['audio_visual_upload_failure_policy'] ?? 'continue'), 'interruption_policy' => (string) ($attempt['audio_visual_interruption_policy'] ?? 'pause'), 'voice_policy' => (string) ($attempt['audio_visual_voice_policy'] ?? 'warn'), 'permission_policy' => (string) ($attempt['audio_visual_permission_policy'] ?? 'pause'), 'quality_profile' => (string) ($attempt['audio_visual_quality_profile'] ?? 'economical')];
+        return ['ok' => true, 'evidence_id' => (int) $evidence['id'], 'upload_failure_policy' => (string) ($attempt['audio_visual_upload_failure_policy'] ?? 'continue'), 'interruption_policy' => (string) ($attempt['audio_visual_interruption_policy'] ?? 'pause'), 'voice_policy' => (string) ($attempt['audio_visual_voice_policy'] ?? 'warn'), 'permission_policy' => (string) ($attempt['audio_visual_permission_policy'] ?? 'pause'), 'quality_profile' => (string) ($attempt['audio_visual_quality_profile'] ?? 'economical')] + ProgressiveMedia::outbox($this->db, false, $attemptId, $evidence);
     }
 
     public function markRecordingStarted(int $attemptId, int $userId, int $evidenceId): bool
@@ -93,7 +117,7 @@ final class EvaluationSurveyMediaEvidenceModel
         return true;
     }
 
-    public function uploadChunk(int $attemptId, int $userId, int $evidenceId, int $chunkNumber, array $file, ?string $mimeType): array
+    public function uploadChunk(int $attemptId, int $userId, int $evidenceId, int $chunkNumber, array $file, ?string $mimeType, ?int $offset = null): array
     {
         $context = $this->mediaContext($attemptId, $userId, $evidenceId);
         if (!$context || !$this->isAudioVisualMode((string) ($context['control_mode'] ?? '')) || $chunkNumber < 0 || (string) ($context['evidence_status'] ?? '') === 'failed') return ['ok' => false, 'reason' => 'invalid_media_session'];
@@ -105,38 +129,50 @@ final class EvaluationSurveyMediaEvidenceModel
         $maxSize = max(1, (int) ($operational['test_evidence_max_size_mb'] ?? 250)) * 1024 * 1024;
         $size = (int) filesize((string) $file['tmp_name']);
         if ($size <= 0 || $size > $chunkLimit) return ['ok' => false, 'reason' => 'chunk_too_large'];
-        $relative = 'attempts/' . $attemptId . '/chunks/chunk-' . $chunkNumber . '.bin'; $absolute = $this->absolutePath($relative); $this->ensureDirectory(dirname($absolute));
-        if (!move_uploaded_file((string) $file['tmp_name'], $absolute)) return ['ok' => false, 'reason' => 'chunk_storage_failed'];
-        $sha256 = hash_file('sha256', $absolute) ?: null;
-        $accepted = $this->db->transaction(function (Database $db) use ($evidenceId, $chunkNumber, $relative, $size, $sha256, $mimeType, $maxSize): bool {
-            $evidence = $db->fetch('SELECT uploaded_bytes FROM evaluation_survey_media_evidence WHERE id=? FOR UPDATE', [$evidenceId]);
-            if (!$evidence) return false;
-            $previous = $db->fetch('SELECT size_bytes FROM evaluation_survey_media_chunks WHERE evidence_id=? AND chunk_number=? FOR UPDATE', [$evidenceId, $chunkNumber]);
-            $previousSize = $previous ? (int) $previous['size_bytes'] : 0;
-            if ((int) $evidence['uploaded_bytes'] - $previousSize + $size > $maxSize) return false;
-            $delta = $size - $previousSize;
-            $db->execute('INSERT INTO evaluation_survey_media_chunks (evidence_id,chunk_number,storage_key,size_bytes,sha256) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE storage_key=VALUES(storage_key),size_bytes=VALUES(size_bytes),sha256=VALUES(sha256),uploaded_at=CURRENT_TIMESTAMP', [$evidenceId, $chunkNumber, $relative, $size, $sha256]);
-            $db->execute('UPDATE evaluation_survey_media_evidence SET uploaded_bytes=GREATEST(0,uploaded_bytes+?),status="uploading",mime_type=?,recording_started_at=COALESCE(recording_started_at,NOW()),upload_started_at=COALESCE(upload_started_at,NOW()),updated_at=NOW() WHERE id=?', [$delta, $mimeType, $evidenceId]);
-            return true;
-        });
-        if (!$accepted) {
-            $stored = $this->db->fetch('SELECT storage_key FROM evaluation_survey_media_chunks WHERE evidence_id=? AND chunk_number=? LIMIT 1', [$evidenceId, $chunkNumber]);
-            if (!$stored && is_file($absolute)) unlink($absolute);
-            return ['ok' => false, 'reason' => 'evidence_too_large'];
+        $stream = ProgressiveMedia::receive($this->db, false, $this->storageRoot, $attemptId, $userId,
+            (int) ($context['media_company_id'] ?? 0), $evidenceId, $chunkNumber, (string) $file['tmp_name'],
+            $mimeType, $chunkLimit, $maxSize, $offset);
+        if ($stream !== null) {
+            return $stream;
         }
-        return ['ok' => true, 'chunk_number' => $chunkNumber, 'sha256' => $sha256];
+        return PendingMediaChunk::receive($this->db, false, $attemptId, $userId, $evidenceId,
+            $chunkNumber, (string) $file['tmp_name'], $mimeType, $chunkLimit, $maxSize);
     }
 
-    public function finalize(int $attemptId, int $userId, int $evidenceId, ?int $durationSeconds = null): array
+    public function finalize(int $attemptId, int $userId, int $evidenceId, ?int $durationSeconds = null, ?int $expectedTotal = null): array
     {
         $attempt = $this->attempt($attemptId, $userId); $evidence = $this->evidenceForAttempt($attemptId);
         if (!$attempt || !$evidence || (int) $evidence['id'] !== $evidenceId) return ['ok' => false, 'reason' => 'evidence_not_found'];
         if ((string) ($evidence['status'] ?? '') === 'failed') return ['ok' => false, 'reason' => 'evidence_failed'];
-        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key, size_bytes FROM evaluation_survey_media_chunks WHERE evidence_id=? ORDER BY chunk_number ASC', [$evidenceId]);
+        if (PendingMediaChunk::pending(false, $attemptId, $evidenceId)) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        if (in_array($evidence['status'], ['saved', 'processing'], true)) {
+            return ['ok' => true, 'status' => $evidence['status'], 'duplicate' => true];
+        }
+        if ($evidence['status'] !== 'uploading') {
+            return ['ok' => false, 'reason' => 'no_chunks'];
+        }
+        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key, size_bytes, sha256 FROM evaluation_survey_media_chunks WHERE evidence_id=? ORDER BY chunk_number ASC', [$evidenceId]);
         if (!$chunks) { $this->markFailure($evidenceId, 'no_chunks', 'No se recibieron fragmentos audiovisuales.'); return ['ok' => false, 'reason' => 'no_chunks']; }
         $expected = 0;
+        if ($expectedTotal !== null && $expectedTotal !== count($chunks)) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        $streamKey = (string) $chunks[0]['storage_key'];
+        $progressive = ProgressiveMedia::isStream($streamKey);
+        if (!$progressive && ($expectedTotal === null || !PendingMediaChunk::completeSet(false, $attemptId,
+            $evidenceId, $chunks, (int) $evidence['uploaded_bytes']))) {
+            return ['ok' => false, 'reason' => 'incomplete_recording'];
+        }
+        if ($progressive) {
+            $pending = $this->absolutePath($streamKey) . '.upload';
+            if (!is_file($pending) || filesize($pending) !== (int) $evidence['uploaded_bytes']) {
+                return ['ok' => false, 'reason' => 'segment_inconsistent'];
+            }
+        }
         foreach ($chunks as $chunk) {
-            if ((int) $chunk['chunk_number'] !== $expected || !is_file($this->absolutePath((string) $chunk['storage_key']))) {
+            if ((int) $chunk['chunk_number'] !== $expected || ($progressive ? $chunk['storage_key'] !== $streamKey : !is_file($this->absolutePath((string) $chunk['storage_key'])))) {
                 $this->markFailure($evidenceId, 'missing_chunk', 'Falta un fragmento audiovisual.');
                 return ['ok' => false, 'reason' => 'missing_chunk'];
             }
@@ -152,8 +188,15 @@ final class EvaluationSurveyMediaEvidenceModel
         $mime = strtolower((string) ($evidence['mime_type'] ?? 'video/webm'));
         $extension = strpos($mime, 'video/mp4') === 0 ? 'mp4' : 'webm';
         $relative = 'attempts/' . $attemptId . '/evidence-' . $evidenceId . '.' . $extension;
-        $this->db->execute('UPDATE evaluation_survey_media_evidence SET status="processing", storage_key=?, duration_seconds=?, recording_finished_at=COALESCE(recording_finished_at,NOW()), upload_finished_at=NOW(), processing_status="queued", processing_error=NULL, processed_at=NULL, updated_at=NOW() WHERE id=? AND status IN ("uploading","processing")', [$relative, $durationSeconds !== null ? max(0, $durationSeconds) : null, $evidenceId]);
-        (new EvaluationSurveyMediaProcessingService($this->db))->enqueue($evidenceId);
+        if ($progressive) {
+            $relative = $streamKey;
+        }
+        $this->db->transaction(function (Database $db) use ($relative, $durationSeconds, $evidenceId): void {
+            $changed = $db->execute('UPDATE evaluation_survey_media_evidence SET status="processing", storage_key=?, duration_seconds=?, recording_finished_at=COALESCE(recording_finished_at,NOW()), upload_finished_at=NOW(), processing_status="queued", processing_error=NULL, processed_at=NULL, updated_at=NOW() WHERE id=? AND status="uploading"', [$relative, $durationSeconds !== null ? max(0, $durationSeconds) : null, $evidenceId]);
+            if (!$changed || !(new EvaluationSurveyMediaProcessingService($this->db))->enqueue($evidenceId)) {
+                throw new RuntimeException('No se pudo encolar la evidencia.');
+            }
+        });
         return ['ok' => true, 'status' => 'processing', 'storage_key' => $relative, 'chunks_total' => count($chunks)];
     }
 
@@ -203,16 +246,23 @@ final class EvaluationSurveyMediaEvidenceModel
         if (!$chunks) return ['ok' => false, 'reason' => 'no_chunks'];
         $mime = strtolower((string) ($evidence['mime_type'] ?? 'video/webm')); $extension = strpos($mime, 'video/mp4') === 0 ? 'mp4' : 'webm';
         $relative = 'attempts/' . $attemptId . '/evidence-' . (int) $evidence['id'] . '-partial.' . $extension; $absolute = $this->absolutePath($relative); $this->ensureDirectory(dirname($absolute));
-        $output = fopen($absolute . '.part', 'wb'); if ($output === false) return ['ok' => false, 'reason' => 'partial_storage_failed'];
-        $expected = 0; $joined = 0;
-        try {
-            foreach ($chunks as $chunk) {
-                if ((int) $chunk['chunk_number'] !== $expected) break;
-                $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb'); if ($input === false) break;
-                $joined += (int) stream_copy_to_stream($input, $output); fclose($input); $expected++;
-            }
-        } finally { fclose($output); }
-        if ($expected === 0 || $joined <= 0 || !rename($absolute . '.part', $absolute)) { @unlink($absolute . '.part'); return ['ok' => false, 'reason' => 'partial_storage_failed']; }
+        if (ProgressiveMedia::isStream($chunks[0]['storage_key'])) {
+            $relative = $chunks[0]['storage_key'];
+            $result = ProgressiveMedia::publish($this->db, false, (int) $evidence['id'], $this->storageRoot, $relative, true);
+            $joined = $result['file_size'];
+            $expected = $result['chunks_total'];
+        } else {
+            $output = fopen($absolute . '.part', 'wb'); if ($output === false) return ['ok' => false, 'reason' => 'partial_storage_failed'];
+            $expected = 0; $joined = 0;
+            try {
+                foreach ($chunks as $chunk) {
+                    if ((int) $chunk['chunk_number'] !== $expected) break;
+                    $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb'); if ($input === false) break;
+                    $joined += (int) stream_copy_to_stream($input, $output); fclose($input); $expected++;
+                }
+            } finally { fclose($output); }
+            if ($expected === 0 || $joined <= 0 || !rename($absolute . '.part', $absolute)) { @unlink($absolute . '.part'); return ['ok' => false, 'reason' => 'partial_storage_failed']; }
+        }
         $this->db->execute('UPDATE evaluation_survey_media_evidence SET status="partial", storage_key=?, file_size=?, processing_status="completed", processing_error=NULL, processing_summary_json=?, processed_at=NOW(), updated_at=NOW() WHERE id=?', [$relative, $joined, json_encode(['processor' => 'manual_partial_assembly_v1', 'chunks_joined' => $expected, 'partial' => true], JSON_UNESCAPED_UNICODE), (int) $evidence['id']]);
         $this->auditAccess($attemptId, (int) $evidence['id'], $actorUserId, 'video_viewed');
         return ['ok' => true, 'chunks_joined' => $expected, 'file_size' => $joined];
@@ -277,7 +327,7 @@ final class EvaluationSurveyMediaEvidenceModel
         return $result;
     }
 
-    public function uploadScreenCapture(int $attemptId, int $userId, int $evidenceId, string $source, int $captureNumber, array $file, ?int $questionId, string $eventType): array
+    public function uploadScreenCapture(int $attemptId, int $userId, int $evidenceId, string $source, int $captureNumber, array $file, ?int $questionId, string $eventType, ?int $capturedAt = null): array
     {
         $context = $this->mediaContext($attemptId, $userId, $evidenceId);
         if (!$context || !$this->isAudioVisualMode((string) ($context['control_mode'] ?? '')) || empty($context['recording_started_at']) || $captureNumber < 0 || !in_array($source, ['screen', 'canvas'], true)) return ['ok' => false, 'reason' => 'recording_not_started'];
@@ -286,6 +336,11 @@ final class EvaluationSurveyMediaEvidenceModel
         if (!in_array($mime, ['image/jpeg', 'image/webp'], true)) return ['ok' => false, 'reason' => 'unsupported_screen_capture_type'];
         $size = (int) filesize((string) $file['tmp_name']); $imageInfo = @getimagesize((string) $file['tmp_name']);
         if ($size <= 0 || $size > (1 * 1024 * 1024) || !is_array($imageInfo) || (string) ($imageInfo['mime'] ?? '') !== $mime) return ['ok' => false, 'reason' => 'invalid_screen_capture'];
+        if (ProgressiveMedia::enabled()) {
+            return ProgressiveMedia::capture($this->db, false, $this->storageRoot, (int) $context['media_company_id'],
+                $userId, $attemptId, $evidenceId, (string) $context['evidence_status'], $source, $captureNumber, (string) $file['tmp_name'],
+                $mime, $questionId, null, $eventType, $capturedAt);
+        }
         $relative = 'attempts/' . $attemptId . '/screens/capture-' . $captureNumber . '.' . ($mime === 'image/webp' ? 'webp' : 'jpg');
         $absolute = $this->absolutePath($relative); $this->ensureDirectory(dirname($absolute));
         if (!move_uploaded_file((string) $file['tmp_name'], $absolute)) return ['ok' => false, 'reason' => 'screen_capture_storage_failed'];
@@ -302,41 +357,6 @@ final class EvaluationSurveyMediaEvidenceModel
         if (!$row || !is_file($this->absolutePath((string) $row['storage_key']))) return null;
         return ['path' => $this->absolutePath((string) $row['storage_key']), 'mime_type' => (string) $row['mime_type'], 'size' => (int) $row['file_size']];
     }
-    public function purgeExpired(int $retentionDays): int
-    {
-        $retentionDays = max(1, min(3650, $retentionDays));
-        $cutoff = date('Y-m-d H:i:s', time() - ($retentionDays * 86400));
-        $rows = $this->db->fetchAll('SELECT id,attempt_id,storage_key FROM evaluation_survey_media_evidence WHERE updated_at < ?', [$cutoff]);
-        $ids = [];
-        foreach ($rows as $row) {
-            $key = trim((string) ($row['storage_key'] ?? ''));
-            if ($key !== '') {
-                $path = $this->absolutePath($key);
-                if (is_file($path)) unlink($path);
-            }
-            $captures = $this->db->fetchAll('SELECT storage_key FROM evaluation_survey_screen_captures WHERE evidence_id=?', [(int) $row['id']]);
-            foreach ($captures as $capture) { $capturePath = $this->absolutePath((string) ($capture['storage_key'] ?? '')); if (is_file($capturePath)) unlink($capturePath); }
-            $this->db->execute('DELETE FROM evaluation_survey_screen_captures WHERE evidence_id=?', [(int) $row['id']]);
-            $ids[] = (int) $row['id'];
-        }
-        if ($ids) {
-            $placeholders = implode(',', array_fill(0, count($ids), '?'));
-            $this->db->execute('DELETE FROM evaluation_survey_media_evidence WHERE id IN (' . $placeholders . ')', $ids);
-        }
-        return count($rows);
-    }
-    public function purgeExpiredIfDue(int $retentionDays, int $intervalSeconds = 900): int
-    {
-        $lockPath = TMP_PATH . '/evaluation-media-purge.lock';
-        $handle = @fopen($lockPath, 'c+');
-        if ($handle === false || !flock($handle, LOCK_EX | LOCK_NB)) { if (is_resource($handle)) fclose($handle); return 0; }
-        rewind($handle); $lastRun = (int) trim((string) stream_get_contents($handle));
-        if ($lastRun > 0 && (time() - $lastRun) < max(60, $intervalSeconds)) { flock($handle, LOCK_UN); fclose($handle); return 0; }
-        ftruncate($handle, 0); rewind($handle); fwrite($handle, (string) time()); fflush($handle);
-        $deleted = $this->purgeExpired($retentionDays);
-        flock($handle, LOCK_UN); fclose($handle);
-        return $deleted;
-    }
     private function upsertEvidence(array $attempt, string $status, ?string $code, ?string $reason): array
     {
         $existing = $this->evidenceForAttempt((int) $attempt['id']);
@@ -350,7 +370,7 @@ final class EvaluationSurveyMediaEvidenceModel
     private function createEvidenceSegment(array $attempt, int $segmentNumber): array { $this->db->execute('INSERT INTO evaluation_survey_media_evidence (attempt_id,segment_number,form_id,user_id,status) VALUES (?,?,?,?,"recording")', [(int) $attempt['id'], max(1, $segmentNumber), (int) $attempt['form_id'], (int) $attempt['user_id']]); return $this->evidenceForAttempt((int) $attempt['id']) ?: []; }
     private function reopenedAfterEvidence(int $attemptId, array $evidence): bool { if (!in_array((string) ($evidence['status'] ?? ''), ['saved', 'partial', 'failed'], true)) return false; $event = $this->db->fetch('SELECT created_at FROM evaluation_survey_activity_events WHERE attempt_id=? AND event_type="evaluation_reopened_by_admin" ORDER BY id DESC LIMIT 1', [$attemptId]); return $event && strtotime((string) ($event['created_at'] ?? '')) >= strtotime((string) ($evidence['updated_at'] ?? '')); }
     private function markFailure(int $id, string $code, string $reason): void { $this->db->execute('UPDATE evaluation_survey_media_evidence SET status="failed",failure_code=?,failure_reason=?,updated_at=NOW() WHERE id=?', [$code, $reason, $id]); }
-    private function mediaContext(int $attemptId, int $userId, int $evidenceId): ?array { return $this->db->fetch('SELECT a.*, e.id AS evidence_id, e.status AS evidence_status, e.recording_started_at, e.uploaded_bytes FROM evaluation_survey_attempts a JOIN evaluation_survey_forms f ON f.id=a.form_id JOIN evaluation_survey_media_evidence e ON e.attempt_id=a.id WHERE a.id=? AND a.user_id=? AND e.id=? LIMIT 1', [$attemptId, $userId, $evidenceId]); }
+    private function mediaContext(int $attemptId, int $userId, int $evidenceId): ?array { return $this->db->fetch('SELECT a.*, f.company_id AS media_company_id, e.id AS evidence_id, e.status AS evidence_status, e.recording_started_at, e.uploaded_bytes FROM evaluation_survey_attempts a JOIN evaluation_survey_forms f ON f.id=a.form_id JOIN evaluation_survey_media_evidence e ON e.attempt_id=a.id AND e.user_id=a.user_id JOIN ' . database_identifier('core') . '.users u ON u.id=a.user_id AND u.company_id=f.company_id WHERE a.id=? AND a.user_id=? AND e.id=? LIMIT 1', [$attemptId, $userId, $evidenceId]); }
     private function operationalSettingsForEvidence(int $evidenceId): array { $cached = $_SESSION['evaluation_survey_media_operational'][(string) $evidenceId] ?? null; return is_array($cached) ? $cached : (new PlatformSettingsModel())->operationalSettings(); }
     private function isAudioVisualMode(string $mode): bool { return $mode === 'supervised_audio_visual'; }
     private function allowedMime(string $mime): bool { $mime = strtolower($mime); return strpos($mime, 'video/webm') === 0 || strpos($mime, 'video/mp4') === 0; }
@@ -366,7 +386,7 @@ final class EvaluationSurveyMediaEvidenceModel
             $path = $this->absolutePath($key);
             $parent = realpath(dirname($path));
             if ($parent === false || ($parent !== $root && strpos($parent, $root . DIRECTORY_SEPARATOR) !== 0)) continue;
-            if (is_file($path)) @unlink($path);
+            if (is_file($path) && !@unlink($path) && is_file($path)) throw new RuntimeException("No se pudo retirar el archivo de evidencia.");
         }
     }
 
@@ -387,7 +407,7 @@ final class EvaluationSurveyMediaEvidenceModel
             if ($item->isDir()) {
                 @rmdir($item->getPathname());
             } else {
-                @unlink($item->getPathname());
+                if (!@unlink($item->getPathname()) && is_file($item->getPathname())) throw new RuntimeException("No se pudo retirar el archivo de evidencia.");
             }
         }
         @rmdir($realPath);

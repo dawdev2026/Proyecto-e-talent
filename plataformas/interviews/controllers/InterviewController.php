@@ -336,7 +336,7 @@ final class InterviewController extends Controller
             throw new RuntimeException('No se pudo guardar el documento.');
         }
 
-        $extraction = (new InterviewDocumentTextExtractor())->extract($absolutePath, $mime);
+        $extraction = $this->initialDocumentExtraction($absolutePath, $mime);
         $this->interviews->addDocument($appointmentId, [
             'document_type' => in_array((string) ($_POST['document_type'] ?? ''), ['performance', 'psychological', 'job_profile', 'resume', 'reference', 'other'], true) ? (string) $_POST['document_type'] : 'other',
             'original_name' => mb_substr(basename((string) $file['name']), 0, 255),
@@ -469,7 +469,7 @@ final class InterviewController extends Controller
             throw new RuntimeException('No se pudo guardar el documento.');
         }
 
-        $extraction = (new InterviewDocumentTextExtractor())->extract($absolutePath, $mime);
+        $extraction = $this->initialDocumentExtraction($absolutePath, $mime);
         $this->interviews->addDocument(null, [
             'process_id' => $processId,
             'candidate_user_id' => $candidateId ?: null,
@@ -592,12 +592,10 @@ final class InterviewController extends Controller
             }
 
             try {
-                $this->interviews->retryJob($id, 'final_report');
-                $this->interviews->queueJob($id, 'final_report');
-                $processed = $this->processOneJob('final_report', $id);
-                $message = $processed
-                    ? 'Generación del informe ejecutada. Revisa el estado en la agenda.'
-                    : 'La generación del informe quedó encolada.';
+                $status = $this->interviews->requestFinalReport($id);
+                $message = $status === 'ready'
+                    ? 'El informe ya está disponible en la agenda.'
+                    : 'Informe en proceso. Actualiza la agenda para consultar su estado.';
                 if (navigation_request_is_async()) {
                     $this->jsonResponse(['ok' => true, 'message' => $message]);
                     return;
@@ -991,7 +989,7 @@ final class InterviewController extends Controller
                 $result['errors'][] = 'No se pudo guardar ' . basename((string) $file['name']) . '.';
                 continue;
             }
-            $extraction = (new InterviewDocumentTextExtractor())->extract($absolutePath, $mime);
+            $extraction = $this->initialDocumentExtraction($absolutePath, $mime);
             $this->interviews->addDocument(null, [
                 'process_id' => $processId,
                 'candidate_user_id' => $candidateId,
@@ -1088,21 +1086,64 @@ final class InterviewController extends Controller
         return array_values($normalized);
     }
 
+    private function initialDocumentExtraction(string $path, string $mime): array
+    {
+        if ($mime === 'application/pdf') {
+            return ['status' => 'pending', 'text' => '', 'error' => InterviewProcessModel::PDF_PENDING];
+        }
+        return (new InterviewDocumentTextExtractor())->extract($path, $mime);
+    }
+
+    public function processOnePdf(): bool
+    {
+        $doc = $this->interviews->claimPendingPdf();
+        if (!$doc) {
+            return false;
+        }
+        if ($doc['expired']) {
+            return true;
+        }
+
+        $text = null;
+        try {
+            $root = realpath(BASE_PATH . '/storage/interviews');
+            $path = realpath(BASE_PATH . '/' . $doc['storage_path']);
+            if ($root && $path && str_starts_with($path, $root . DIRECTORY_SEPARATOR)
+                && is_file($path) && is_readable($path) && filesize($path) === (int) $doc['file_size']
+                && hash_equals($doc['sha256'], (string) hash_file('sha256', $path))) {
+                $result = (new InterviewDocumentTextExtractor())->extract($path, 'application/pdf');
+                if ($result['status'] === 'ready' && is_file($path)
+                    && hash_equals($doc['sha256'], (string) hash_file('sha256', $path))) {
+                    $text = $result['text'];
+                }
+            }
+        } catch (Throwable $exception) {
+            // La extracción no debe guardar mensajes del proveedor ni rutas privadas.
+            $text = null;
+        }
+        $this->interviews->finishPdf($doc, $text);
+        return true;
+    }
+
     public function processOneJob(string $type, ?int $appointmentId = null): bool
     {
-        $job = $this->interviews->claimPendingJob($type, 3, $appointmentId);
+        $maxAttempts = InterviewProcessModel::MAX_JOB_ATTEMPTS;
+        $job = $this->interviews->claimPendingJob($type, $maxAttempts, $appointmentId);
         if (!$job) {
             return false;
         }
 
         $appointment = $this->interviews->findAppointment((int) $job['appointment_id']);
         if (!$appointment) {
-            $this->interviews->failFinalReport((int) $job['appointment_id'], (int) $job['id'], 'La cita asociada al trabajo no existe.', false);
+            $this->interviews->failFinalReport((int) $job['appointment_id'], (int) $job['id'], 'La cita asociada al trabajo no existe.', false, (int) $job['attempts'], (string) $job['locked_at']);
             return true;
         }
 
         $context = $this->interviews->reportContext($appointment);
         if ($type === 'moderator_brief') {
+            if ($this->interviews->deferBriefIfChanged($job, $appointment, $context)) {
+                return true;
+            }
             $result = $this->ai->moderatorBrief($context);
             // Aunque la IA no esté configurada o esté temporalmente pendiente,
             // mostramos el brief base para que el entrevistador nunca quede
@@ -1110,7 +1151,10 @@ final class InterviewController extends Controller
             // invalidarlo después de configurar el proveedor.
             if (!empty($result['ok']) || !empty($result['data'])) {
                 $brief = is_array($result['data'] ?? null) ? $result['data'] : [];
-                $brief['_source_fingerprint'] = $this->interviews->moderatorBriefSourceFingerprint($appointment);
+                if ($this->interviews->deferBriefIfChanged($job, $appointment, $context)) {
+                    return true;
+                }
+                $brief['_source_fingerprint'] = $this->interviews->moderatorBriefSourceFingerprint($appointment, $context);
                 $this->interviews->completeBrief((int) $appointment['id'], (int) $job['id'], $brief);
             } else {
                 $this->interviews->failBrief((int) $appointment['id'], (int) $job['id'], (string) $result['error'], !empty($result['pending']));
@@ -1127,9 +1171,10 @@ final class InterviewController extends Controller
 
         if (!empty($result['ok'])) {
             $html = (string) ($result['html'] ?? $this->finalReportHtml($result['data']));
-            $this->interviews->completeFinalReport((int) $appointment['id'], (int) $job['id'], $result['data'], $html);
+            $this->interviews->completeFinalReport((int) $appointment['id'], (int) $job['id'], $result['data'], $html, (int) $job['attempts'], (string) $job['locked_at']);
         } else {
-            $this->interviews->failFinalReport((int) $appointment['id'], (int) $job['id'], (string) $result['error'], !empty($result['pending']));
+            $pending = !empty($result['pending']) && (int) $job['attempts'] < $maxAttempts;
+            $this->interviews->failFinalReport((int) $appointment['id'], (int) $job['id'], (string) $result['error'], $pending, (int) $job['attempts'], (string) $job['locked_at']);
         }
 
         return true;

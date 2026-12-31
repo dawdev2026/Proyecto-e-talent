@@ -32,7 +32,7 @@ final class EvaluationSurveyMediaProcessingService
     public function processNext(int $maxAttempts = 3): bool
     {
         $maxAttempts = max(1, min(10, $maxAttempts));
-        $job = $this->claimNext($maxAttempts);
+        $job = MediaProcessingQueue::claimEvaluation($this->db, $maxAttempts);
         if (!$job) {
             return false;
         }
@@ -41,15 +41,17 @@ final class EvaluationSurveyMediaProcessingService
             $result = $this->inspectEvidence($job);
             $summary = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $this->db->transaction(function (Database $db) use ($job, $summary, $result): void {
-                $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="completed", completed_at=NOW(), last_error=NULL, updated_at=NOW() WHERE id=? AND status="processing"', [(int) $job['id']]);
+                $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="completed", completed_at=NOW(), last_error=NULL, updated_at=NOW() WHERE id=? AND status="processing" AND attempts=? AND locked_at=?', [(int) $job['id'], (int) $job['attempts'], $job['locked_at']]);
+                if ($changed !== 1) return;
                 $db->execute('UPDATE evaluation_survey_media_evidence SET status="saved", file_size=?, sha256=?, processing_status="completed", processing_error=NULL, processing_summary_json=?, processed_at=NOW(), updated_at=NOW() WHERE id=?', [(int) ($result['file_size'] ?? 0), (string) ($result['sha256'] ?? ''), $summary, (int) $job['evidence_id']]);
             });
             return true;
         } catch (Throwable $exception) {
             $message = mb_substr($exception->getMessage(), 0, 500);
-            $retry = (int) ($job['attempts'] ?? 0) < $maxAttempts;
+            $retry = (int) $job['attempts'] < $maxAttempts;
             $this->db->transaction(function (Database $db) use ($job, $message, $retry): void {
-                $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status=?, locked_at=NULL, last_error=?, updated_at=NOW() WHERE id=? AND status="processing"', [$retry ? 'queued' : 'failed', $message, (int) $job['id']]);
+                $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status=?, locked_at=NULL, last_error=?, updated_at=NOW() WHERE id=? AND status="processing" AND attempts=? AND locked_at=?', [$retry ? 'queued' : 'failed', $message, (int) $job['id'], (int) $job['attempts'], $job['locked_at']]);
+                if ($changed !== 1) return;
                 $db->execute('UPDATE evaluation_survey_media_evidence SET processing_status=?, processing_error=?, updated_at=NOW() WHERE id=?', [$retry ? 'queued' : 'failed', $message, (int) $job['evidence_id']]);
             });
             return true;
@@ -71,50 +73,64 @@ final class EvaluationSurveyMediaProcessingService
         try {
             $result = $this->inspectEvidence($job);
             $summary = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            $this->db->transaction(function (Database $db) use ($job, $summary, $result): void {
-                $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="completed", completed_at=NOW(), last_error=NULL, updated_at=NOW() WHERE id=? AND status="processing"', [(int) $job['id']]);
+            $committed = $this->db->transaction(function (Database $db) use ($job, $summary, $result): bool {
+                $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="completed", completed_at=NOW(), last_error=NULL, updated_at=NOW() WHERE id=? AND status="processing" AND attempts=? AND locked_at=?', [(int) $job['id'], (int) $job['attempts'], $job['locked_at']]);
+                if ($changed !== 1) return false;
                 $db->execute('UPDATE evaluation_survey_media_evidence SET status="saved", file_size=?, sha256=?, processing_status="completed", processing_error=NULL, processing_summary_json=?, processed_at=NOW(), updated_at=NOW() WHERE id=?', [(int) ($result['file_size'] ?? 0), (string) ($result['sha256'] ?? ''), $summary, (int) $job['evidence_id']]);
+                return true;
             });
+            if (!$committed) return ['ok' => false, 'reason' => 'reservation_expired'];
             return ['ok' => true, 'status' => 'saved', 'file_size' => (int) ($result['file_size'] ?? 0)];
         } catch (Throwable $exception) {
             $message = mb_substr($exception->getMessage(), 0, 500);
-            $retry = (int) ($job['attempts'] ?? 0) < $maxAttempts;
+            $retry = (int) $job['attempts'] < $maxAttempts;
             $this->db->transaction(function (Database $db) use ($job, $message, $retry): void {
-                $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status=?, locked_at=NULL, last_error=?, updated_at=NOW() WHERE id=? AND status="processing"', [$retry ? 'queued' : 'failed', $message, (int) $job['id']]);
+                $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status=?, locked_at=NULL, last_error=?, updated_at=NOW() WHERE id=? AND status="processing" AND attempts=? AND locked_at=?', [$retry ? 'queued' : 'failed', $message, (int) $job['id'], (int) $job['attempts'], $job['locked_at']]);
+                if ($changed !== 1) return;
                 $db->execute('UPDATE evaluation_survey_media_evidence SET processing_status=?, processing_error=?, updated_at=NOW() WHERE id=?', [$retry ? 'queued' : 'failed', $message, (int) $job['evidence_id']]);
             });
             return ['ok' => false, 'reason' => 'processing_failed', 'message' => $message, 'retryable' => $retry];
         }
     }
 
-    private function claimNext(int $maxAttempts): ?array
-    {
-        return $this->db->transaction(function (Database $db) use ($maxAttempts): ?array {
-            $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="queued", locked_at=NULL WHERE status="processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE)');
-            $job = $db->fetch('SELECT j.*, e.storage_key, e.file_size, e.sha256, e.mime_type, e.status AS evidence_status FROM evaluation_survey_media_processing_jobs j JOIN evaluation_survey_media_evidence e ON e.id=j.evidence_id WHERE j.status="queued" AND j.attempts < ? ORDER BY j.id ASC LIMIT 1 FOR UPDATE', [$maxAttempts]);
-            if (!$job) {
-                return null;
-            }
-            $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="processing", attempts=attempts+1, locked_at=NOW(), started_at=COALESCE(started_at,NOW()), updated_at=NOW() WHERE id=? AND status="queued" AND attempts < ?', [(int) $job['id'], $maxAttempts]);
-            return $changed > 0 ? $job : null;
-        });
-    }
-
     private function claimEvidence(int $evidenceId, int $maxAttempts): ?array
     {
-        return $this->db->transaction(function (Database $db) use ($evidenceId, $maxAttempts): ?array {
-            $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="queued", locked_at=NULL WHERE status="processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE) AND evidence_id=?', [$evidenceId]);
+        return $this->db->retryableTransaction(function (Database $db) use ($evidenceId, $maxAttempts): ?array {
             $evidence = $db->fetch('SELECT id, status FROM evaluation_survey_media_evidence WHERE id=? LIMIT 1', [$evidenceId]);
-            if (!$evidence || !in_array((string) ($evidence['status'] ?? ''), ['processing', 'saved'], true)) {
+            if (!$evidence || !in_array($evidence['status'], ['processing', 'saved'], true)) {
                 return null;
             }
-            $db->execute('INSERT INTO evaluation_survey_media_processing_jobs (evidence_id, status, attempts, last_error) VALUES (?, "queued", 0, NULL) ON DUPLICATE KEY UPDATE status=IF(status="failed", "queued", status), attempts=IF(status="failed", 0, attempts), locked_at=NULL, completed_at=IF(status="failed", NULL, completed_at), last_error=IF(status="failed", NULL, last_error), updated_at=CURRENT_TIMESTAMP', [$evidenceId]);
-            $job = $db->fetch('SELECT j.*, e.storage_key, e.file_size, e.sha256, e.mime_type, e.status AS evidence_status FROM evaluation_survey_media_processing_jobs j JOIN evaluation_survey_media_evidence e ON e.id=j.evidence_id WHERE j.evidence_id=? AND j.status="queued" AND j.attempts < ? LIMIT 1 FOR UPDATE', [$evidenceId, $maxAttempts]);
-            if (!$job) {
+            // La recuperación manual puede reabrir un fallo, pero no retirar
+            // la reserva vigente de otro worker ni reprocesar un trabajo terminado.
+            $db->execute('
+                INSERT INTO evaluation_survey_media_processing_jobs (evidence_id, status, attempts)
+                VALUES (?, "queued", 0)
+                ON DUPLICATE KEY UPDATE evidence_id = VALUES(evidence_id)
+            ', [$evidenceId]);
+            $db->execute('
+                UPDATE evaluation_survey_media_processing_jobs
+                SET status="queued", attempts=0, locked_at=NULL, completed_at=NULL, last_error=NULL
+                WHERE evidence_id=? AND (
+                    status="failed" OR (status="queued" AND attempts>=?)
+                    OR (status="processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE))
+                )
+            ', [$evidenceId, $maxAttempts]);
+            $changed = $db->execute('
+                UPDATE evaluation_survey_media_processing_jobs
+                SET status="processing", attempts=attempts+1, locked_at=NOW(),
+                    started_at=COALESCE(started_at,NOW()), updated_at=NOW()
+                WHERE evidence_id=? AND status="queued" AND attempts < ?
+            ', [$evidenceId, $maxAttempts]);
+            if (!$changed) {
                 return null;
             }
-            $changed = $db->execute('UPDATE evaluation_survey_media_processing_jobs SET status="processing", attempts=attempts+1, locked_at=NOW(), started_at=COALESCE(started_at,NOW()), updated_at=NOW() WHERE id=? AND status="queued" AND attempts < ?', [(int) $job['id'], $maxAttempts]);
-            return $changed > 0 ? $job : null;
+            return $db->fetch('
+                SELECT j.id, j.evidence_id, j.attempts, j.locked_at, e.storage_key, e.file_size,
+                       e.sha256, e.mime_type, e.status AS evidence_status
+                FROM evaluation_survey_media_processing_jobs j
+                JOIN evaluation_survey_media_evidence e ON e.id=j.evidence_id
+                WHERE j.evidence_id=? FOR UPDATE
+            ', [$evidenceId]);
         });
     }
 
@@ -128,11 +144,14 @@ final class EvaluationSurveyMediaProcessingService
         if ($relative === '') {
             throw new RuntimeException('La evidencia no tiene una ruta de almacenamiento válida.');
         }
-        if (!is_file($path)) {
-            $this->consolidateChunks((int) $job['evidence_id'], $path);
+        $verified = null;
+        if (ProgressiveMedia::isStream($relative)) {
+            $verified = ProgressiveMedia::publish($this->db, false, (int) $job['evidence_id'], $this->storageRoot, $relative);
+        } else if (!is_file($path)) {
+            $this->consolidateChunks($job, $path);
         }
         $size = (int) filesize($path);
-        $sha256 = hash_file('sha256', $path) ?: '';
+        $sha256 = $verified['sha256'] ?? (hash_file('sha256', $path) ?: '');
         if ($size <= 0 || ($job['file_size'] !== null && $size !== (int) $job['file_size']) || ($job['sha256'] && !hash_equals((string) $job['sha256'], $sha256))) {
             throw new RuntimeException('La integridad del archivo audiovisual no coincide con sus metadatos.');
         }
@@ -166,53 +185,65 @@ final class EvaluationSurveyMediaProcessingService
         ];
     }
 
-    private function consolidateChunks(int $evidenceId, string $path): void
+    private function consolidateChunks(array $job, string $path): void
     {
-        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key FROM evaluation_survey_media_chunks WHERE evidence_id=? ORDER BY chunk_number ASC', [$evidenceId]);
+        $chunks = $this->db->fetchAll('SELECT chunk_number, storage_key FROM evaluation_survey_media_chunks WHERE evidence_id=? ORDER BY chunk_number ASC', [(int) $job['evidence_id']]);
         if (!$chunks) {
             throw new RuntimeException('No se encontraron fragmentos para consolidar.');
         }
         $this->ensureDirectory(dirname($path));
-        $partial = $path . '.part';
-        $output = fopen($partial, 'wb');
+        $partial = $path . '.part-' . bin2hex(random_bytes(12));
+        $output = fopen($partial, 'xb');
         if ($output === false) {
             throw new RuntimeException('No se pudo abrir el archivo temporal audiovisual.');
         }
-        $expected = 0;
         try {
-            foreach ($chunks as $chunk) {
-                if ((int) $chunk['chunk_number'] !== $expected) {
-                    throw new RuntimeException('Falta un fragmento audiovisual.');
-                }
-                $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb');
-                if ($input === false) {
-                    throw new RuntimeException('No se pudo leer un fragmento audiovisual.');
-                }
-                while (!feof($input)) {
-                    $buffer = fread($input, 1024 * 1024);
-                    if ($buffer === false) {
-                        fclose($input);
+            $expected = 0;
+            try {
+                foreach ($chunks as $chunk) {
+                    if ((int) $chunk['chunk_number'] !== $expected) {
+                        throw new RuntimeException('Falta un fragmento audiovisual.');
+                    }
+                    $input = fopen($this->absolutePath((string) $chunk['storage_key']), 'rb');
+                    if ($input === false) {
                         throw new RuntimeException('No se pudo leer un fragmento audiovisual.');
                     }
-                    if ($buffer === '') {
-                        break;
-                    }
-                    $written = fwrite($output, $buffer);
-                    if ($written !== strlen($buffer)) {
+                    try {
+                        while (!feof($input)) {
+                            $buffer = fread($input, 1024 * 1024);
+                            if ($buffer === false) throw new RuntimeException('No se pudo leer un fragmento audiovisual.');
+                            if ($buffer === '') break;
+                            $written = fwrite($output, $buffer);
+                            if ($written !== strlen($buffer)) throw new RuntimeException('No se pudo consolidar la evidencia audiovisual.');
+                        }
+                    } finally {
                         fclose($input);
-                        throw new RuntimeException('No se pudo consolidar la evidencia audiovisual.');
                     }
+                    $expected++;
                 }
-                fclose($input);
-                $expected++;
+            } finally {
+                fclose($output);
             }
+            $this->publishConsolidated($job, $partial, $path);
         } finally {
-            fclose($output);
+            if (is_file($partial)) @unlink($partial);
         }
-        if (!rename($partial, $path)) {
-            @unlink($partial);
-            throw new RuntimeException('No se pudo publicar la evidencia audiovisual consolidada.');
-        }
+    }
+
+    private function publishConsolidated(array $job, string $partial, string $path): void
+    {
+        $published = $this->db->transaction(static function (Database $db) use ($job, $partial, $path): bool {
+            $current = $db->fetch('SELECT status, attempts, locked_at FROM evaluation_survey_media_processing_jobs WHERE id=? FOR UPDATE', [(int) $job['id']]);
+            if (!$current || $current['status'] !== 'processing' || (int) $current['attempts'] !== (int) $job['attempts'] || (string) $current['locked_at'] !== (string) $job['locked_at']) return false;
+            if (is_link($path)) throw new RuntimeException('El destino audiovisual requiere revisión administrativa.');
+            if (file_exists($path)) {
+                $existing = is_file($path) ? hash_file('sha256', $path) : false;
+                $candidate = hash_file('sha256', $partial);
+                if (!is_string($existing) || !is_string($candidate) || !hash_equals($existing, $candidate)) throw new RuntimeException('Ya existe una evidencia diferente; requiere revisión administrativa.');
+            } elseif (!rename($partial, $path)) throw new RuntimeException('No se pudo publicar la evidencia audiovisual consolidada.');
+            return true;
+        });
+        if (!$published) throw new RuntimeException('La reserva audiovisual cambió antes de publicar.');
     }
 
     private function ensureDirectory(string $path): void

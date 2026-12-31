@@ -110,11 +110,9 @@ final class PlatformSettingsController extends Controller
 
     private function saveOperational(): void
     {
-        $retentionDays = max(1, min(3650, (int) ($_POST['test_evidence_retention_days'] ?? 365)));
         $maxSizeMb = max(50, min(5000, (int) ($_POST['test_evidence_max_size_mb'] ?? 500)));
         $chunkSizeMb = max(1, min(50, (int) ($_POST['test_evidence_chunk_size_mb'] ?? 10)));
         $this->settings->setMany([
-            'test_evidence_retention_days' => (string) $retentionDays,
             'test_evidence_max_size_mb' => (string) $maxSizeMb,
             'test_evidence_chunk_size_mb' => (string) $chunkSizeMb,
         ]);

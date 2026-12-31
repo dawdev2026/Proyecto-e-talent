@@ -152,16 +152,9 @@ final class PostulantReportDataService
                     continue;
                 }
 
-                $rankingSessions[] = [
-                    'id' => 0,
-                    'user_id' => (int) ($user['user_id'] ?? $user['id'] ?? 0),
-                    'user_rut' => (string) ($user['rut'] ?? ''),
-                    'user_name' => (string) ($user['name'] ?? ''),
-                    'instrument_id' => $instrumentId,
-                    'instrument_name' => (string) ($instrument['name'] ?? ''),
-                    'instrument_code' => (string) ($instrument['code'] ?? ''),
-                    'status' => 'missing',
-                ];
+                $rankingSessions[] = ProgressRankingSummaryService::missingSession(
+                    (int) ($user['user_id'] ?? $user['id'] ?? 0), $user, $instrumentId, $instrument
+                );
             }
         }
 

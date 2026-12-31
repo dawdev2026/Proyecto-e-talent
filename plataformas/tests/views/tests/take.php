@@ -196,7 +196,7 @@ if (!function_exists('test_choice_marker')) {
             method="post"
             class="needs-validation"
             novalidate
-            data-test-taking-form
+            data-link-refresh="<?= e(route_url('my-tests') . '/renew-links') ?>" data-link-handle="<?= e(AssessmentLinks::open(true, (int) $session['id'])) ?>" data-test-taking-form
             <?= $assessmentEntryFlow && $assessmentIdentityRequired ? 'data-face-capture-form data-face-purpose="assessment_entry" data-face-liveness-threshold="' . e((string) ($assessmentFaceSettings['liveness_threshold'] ?? 0.60)) . '"' : '' ?>
             data-supervised-mode="<?= $supervisedMode ? '1' : '0' ?>"
             data-assessment-needs-activation="<?= $assessmentNeedsActivation ? '1' : '0' ?>"

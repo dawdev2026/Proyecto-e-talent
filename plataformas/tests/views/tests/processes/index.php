@@ -21,7 +21,7 @@ $totalProcesses = (int) ($totalProcesses ?? count($processes ?? []));
 $selectedGroup = $selectedDateGroup !== '' ? ($dateGroups[$selectedDateGroup] ?? null) : null;
 ?>
 
-<section class="card content-panel">
+<section class="card content-panel mt-processes">
     <?php if (!$processes): ?>
         <?php if ($totalProcesses > 0): ?>
             <div class="d-flex flex-wrap align-items-end justify-content-between gap-3">
@@ -69,7 +69,7 @@ $selectedGroup = $selectedDateGroup !== '' ? ($dateGroups[$selectedDateGroup] ??
                 <?php endif; ?>
             </div>
         </div>
-        <div class="table-responsive">
+        <div class="table-responsive" role="region" aria-label="Listado de procesos" tabindex="0">
             <table class="table table-hover align-middle app-table app-data-table" data-export-title="Procesos">
                 <thead>
                     <tr>
@@ -115,14 +115,14 @@ $selectedGroup = $selectedDateGroup !== '' ? ($dateGroups[$selectedDateGroup] ??
                                 <span class="badge <?= $onlineUsers > 0 ? 'text-bg-success' : 'text-bg-light border' ?>">
                                     <?= $onlineUsers ?>
                                 </span>
-                                <div class="text-muted small">ultimos 90 s</div>
+                                <div class="text-muted small">últimos 90 s</div>
                             </td>
                             <td>
                                 <div class="d-flex align-items-center gap-2">
                                     <div class="progress flex-grow-1" role="progressbar" aria-label="Avance del proceso" aria-valuenow="<?= (int) $percent ?>" aria-valuemin="0" aria-valuemax="100" style="height: .6rem; min-width: 120px;">
                                         <div class="progress-bar" style="width: <?= (int) $percent ?>%;"></div>
                                     </div>
-                                    <span class="small text-muted" title="Con respuestas / asignaciones no canceladas"><?= (int) $answeredSessions ?> / <?= (int) $sessionsCount ?></span>
+                                    <span class="small text-muted" data-mt-percent="<?= (int) $percent ?>%" title="Con respuestas / asignaciones no canceladas"><?= (int) $answeredSessions ?> / <?= (int) $sessionsCount ?></span>
                                 </div>
                                 <div class="small text-muted mt-1">Iniciadas: <?= (int) $inProgressSessions ?> · Completadas: <?= (int) $completedSessions ?> · Expiradas: <?= (int) $expiredSessions ?></div>
                             </td>

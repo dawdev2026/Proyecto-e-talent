@@ -1,3 +1,15 @@
+<?php if (MediaContinuity::enabled() && ($_GET['media_only']??'')==='1'): ?>
+    <?php if (($extension = MediaContinuity::extensionView(true,(int)$session['id']))): ?>
+        <?php
+        $extension['processLabel'] = (string) ($session['process_name'] ?? '');
+        $extension['activityLabel'] = (string) ($session['instrument_name'] ?? '');
+        require SISTEMA_PATH . '/layouts/media-extension.php';
+        ?>
+    <?php else: ?>
+        <p role="status">No hay una prórroga disponible para esta actividad.</p>
+    <?php endif; ?>
+    <?php return; ?>
+<?php endif; ?>
 <?php $answeredItems = $answeredItems ?? []; ?>
 <section class="page-header">
     <div>
@@ -142,6 +154,12 @@ if (!function_exists('test_result_audio_visual_risk_label')) {
     function test_result_audio_visual_risk_label(?string $eventType): string
     {
         $labels = [
+            'media_transfer_pending' => 'Evidencia pendiente al finalizar. Este registro no confirma una salida.',
+            'media_interruption' => 'Interrupción sin confirmación de salida. Causa no atribuida.',
+            'media_extension_granted' => 'Prórroga de envío concedida. La evaluación sigue cerrada.',
+            'media_extension_needed' => 'Envío incompleto. Recuperación automática vencida.',
+            'media_transfer_received' => 'Envío confirmado por el servidor',
+            'media_exit_requested' => 'Se confirmó la solicitud de salida con evidencia incompleta. Revisar el caso.',
             'multiple_voice_possible' => 'Posible multiplicidad de voces',
             'audio_visual_reconnected' => 'Control audiovisual reconectado',
             'recording_upload_failed' => 'Fallo en carga de grabación',
@@ -711,9 +729,29 @@ $usesScaleColumns = test_result_uses_scale_columns($session);
     </section>
 <?php endif; ?>
 
+<?php if (has_result_access()): ?>
+<?php
+$resetTest = true;
+$resetId = (int)$session['id'];
+$resetName = (string)$session['instrument_name'];
+require SISTEMA_PATH . '/layouts/confirm-attempt-reset.php';
+?>
+<?php endif; ?>
+<?php if (MediaContinuity::enabled() && ($extension = MediaContinuity::extensionView(true,(int)$session['id']))): ?>
+    <?php
+    $extension['processLabel'] = (string) ($session['process_name'] ?? '');
+    $extension['activityLabel'] = (string) ($session['instrument_name'] ?? '');
+    require SISTEMA_PATH . '/layouts/media-extension.php';
+    ?>
+<?php endif; ?>
 <?php if (has_permission('view_test_results') && $mediaEvidences): ?>
+    <?php foreach ($mediaEvidences as $part): ?>
+        <?php if ($notice = MediaContinuity::notice($part, (string) $session['status'])): ?>
+            <p class="alert alert-info" data-inline-alert data-av-review>Grabación <?= (int) $part['segment_number'] ?> · <?= e($notice) ?></p>
+        <?php endif; ?>
+    <?php endforeach; ?>
     <?php foreach (array_slice($mediaEvidences, 0, -1) as $mediaSegment): $segmentCaptures = array_values(array_filter($screenCaptures, static fn(array $capture): bool => (int) ($capture['evidence_id'] ?? 0) === (int) ($mediaSegment['id'] ?? 0))); ?>
-        <section class="card content-panel mt-4"><div class="d-flex justify-content-between gap-2"><h2 class="h5 fw-bold mb-1">Control audiovisual · reapertura <?= (int) ($mediaSegment['segment_number'] ?? 1) ?></h2><span class="badge text-bg-secondary"><?= e(['saved' => 'Video guardado', 'partial' => 'Video parcial', 'failed' => 'Video no guardado', 'uploading' => 'Carga no finalizada'][$mediaSegment['status'] ?? ''] ?? 'Sin estado') ?></span></div><?php if (in_array((string) ($mediaSegment['status'] ?? ''), ['saved', 'partial'], true)): ?><video class="app-evidence-video rounded border mt-2" controls preload="metadata" src="<?= e(route_url('test-session.media-evidence', (int) $session['id']) . '?evidence_id=' . (int) $mediaSegment['id']) ?>"></video><?php endif; ?><?php if ($segmentCaptures): ?><div class="row g-2 mt-2"><?php foreach ($segmentCaptures as $capture): $captureUrl = route_url('test-session.media-screenshot-file', (int) $session['id']) . '?capture_id=' . (int) $capture['id']; ?><div class="col-6 col-md-4"><img class="img-fluid rounded border" loading="lazy" src="<?= e($captureUrl) ?>" alt="Captura <?= (int) $capture['capture_number'] ?>"></div><?php endforeach; ?></div><?php endif; ?></section>
+        <section class="card content-panel mt-4"><div class="d-flex justify-content-between gap-2"><h2 class="h5 fw-bold mb-1">Control audiovisual · reapertura <?= (int) ($mediaSegment['segment_number'] ?? 1) ?></h2><span class="badge text-bg-secondary"><?= e(MediaContinuity::processingLabel($mediaSegment) ?: (['saved' => 'Video guardado', 'partial' => 'Video parcial', 'failed' => 'Video no guardado', 'uploading' => 'Carga no finalizada'][$mediaSegment['status'] ?? ''] ?? 'Sin estado')) ?></span></div><?php if (in_array((string) ($mediaSegment['status'] ?? ''), ['saved', 'partial'], true)): ?><video class="app-evidence-video rounded border mt-2" controls preload="metadata" src="<?= e(route_url('test-session.media-evidence', (int) $session['id']) . '?evidence_id=' . (int) $mediaSegment['id']) ?>"></video><?php endif; ?><?php if ($segmentCaptures): ?><div class="row g-2 mt-2"><?php foreach ($segmentCaptures as $capture): $captureUrl = route_url('test-session.media-screenshot-file', (int) $session['id']) . '?capture_id=' . (int) $capture['id']; ?><div class="col-6 col-md-4"><img class="img-fluid rounded border" loading="lazy" src="<?= e($captureUrl) ?>" alt="Captura <?= (int) $capture['capture_number'] ?>"></div><?php endforeach; ?></div><?php endif; ?></section>
     <?php endforeach; ?>
     <?php $mediaEvidence = end($mediaEvidences); $segmentCaptures = array_values(array_filter($screenCaptures, static fn(array $capture): bool => (int) ($capture['evidence_id'] ?? 0) === (int) ($mediaEvidence['id'] ?? 0))); ?>
     <section class="card content-panel mt-4">
@@ -723,7 +761,7 @@ $usesScaleColumns = test_result_uses_scale_columns($session);
                 <p class="text-muted mb-0">Evidencia y señales audiovisuales asociadas a la rendicion.</p>
             </div>
             <?php $mediaStatus = (string) ($mediaEvidence['status'] ?? ''); ?>
-            <span class="badge <?= $mediaStatus === 'saved' ? 'text-bg-success' : 'text-bg-warning' ?>"><?= e(['saved' => 'Video guardado', 'partial' => 'Video parcial', 'failed' => 'Video no guardado', 'uploading' => 'Carga no finalizada'][$mediaStatus] ?? 'Sin estado') ?></span>
+            <span class="badge <?= $mediaStatus === 'saved' ? 'text-bg-success' : 'text-bg-warning' ?>"><?= e(MediaContinuity::processingLabel($mediaEvidence) ?: (['saved' => 'Video guardado', 'partial' => 'Video parcial', 'failed' => 'Video no guardado', 'uploading' => 'Carga no finalizada'][$mediaStatus] ?? 'Sin estado')) ?></span>
         </div>
         <div class="row g-3 align-items-start">
             <div class="col-12 col-lg-8">
@@ -738,7 +776,7 @@ $usesScaleColumns = test_result_uses_scale_columns($session);
                     <div class="text-muted small mt-2">Tamaño: <?= e(number_format(((int) ($mediaEvidence['file_size'] ?? 0)) / 1048576, 2, ',', '.')) ?> MB · Duracion: <?= (int) ($mediaEvidence['duration_seconds'] ?? 0) ?> s</div>
                     <?php if ($mediaStatus === 'partial'): ?><div class="alert alert-warning mt-2 mb-0">Evidencia parcial: solo se unieron los fragmentos disponibles hasta el primer faltante.</div><?php endif; ?>
                 <?php else: ?>
-                    <p class="mb-1">La evidencia no quedo almacenada completamente porque la carga no recibio confirmacion final.</p>
+                    <p class="mb-1"><?= e(MediaContinuity::processingLabel($mediaEvidence) ?: 'La evidencia no quedo almacenada completamente porque la carga no recibio confirmacion final.') ?></p>
                     <?php if (!empty($mediaEvidence['failure_reason'])): ?><div class="text-muted small">Motivo: <?= e((string) $mediaEvidence['failure_reason']) ?></div><?php endif; ?>
                     <?php if ($segmentCaptures): ?>
                         <h3 class="h6 fw-bold mt-3">Capturas de pantalla (<?= count($segmentCaptures) ?>)</h3>

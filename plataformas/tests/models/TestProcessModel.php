@@ -805,14 +805,9 @@ final class TestProcessModel
         $params = [$formId, $userId, $companyId, $companyId];
         if ($processId && $processId > 0) $params[] = $processId;
 
-        $processPolicySelect = $this->processPolicySelect();
-        $evaluationSnapshotSelect = $this->evaluationSnapshotSelect('latest');
-        $rows = $this->db->fetchAll('
-            SELECT a.process_id, a.form_id, a.user_id, a.status AS assignment_status,
-                   ' . ($this->hasProcessFacialEnrollmentColumn() ? 'COALESCE(p.require_facial_enrollment, 0)' : '0') . ' AS require_facial_enrollment,
-                   CASE WHEN latest.status = "in_progress" THEN latest.control_mode ELSE COALESCE(f.control_mode, "off") END AS control_mode,
-                   latest.status AS latest_attempt_status,
-                   ' . $processPolicySelect . ', ' . $evaluationSnapshotSelect . '
+        // La compatibilidad con versiones anteriores solo cambia las columnas
+        // proyectadas. El alcance de empresa, proceso y usuario es el mismo.
+        $from = '
             FROM test_process_evaluation_assignments a
             JOIN test_processes p ON p.id = a.process_id
             JOIN ' . $this->coreSchema . '.users u ON u.id = a.user_id
@@ -827,7 +822,15 @@ final class TestProcessModel
               AND p.status = "active"' . $processScope . '
             ORDER BY a.process_id ASC
             LIMIT 2
-        ', $params);
+        ';
+        try {
+            $rows = $this->db->fetchAll($this->assignmentSelect(false) . $from, $params);
+        } catch (PDOException $error) {
+            if ((int) ($error->errorInfo[1] ?? 0) !== 1054) {
+                throw $error;
+            }
+            $rows = $this->db->fetchAll($this->assignmentSelect(true) . $from, $params);
+        }
 
         if (count($rows) !== 1) return null;
         $row = $rows[0];
@@ -1271,7 +1274,7 @@ final class TestProcessModel
             $companySql = $companyId > 0 ? ' AND u.company_id = ?' : '';
             $user = $db->fetch("
                 SELECT id, rut, name, profile_id, company_id
-                FROM {$this->coreSchema}.users
+                FROM {$this->coreSchema}.users u
                 WHERE rut = ? {$companySql}
                 LIMIT 1
             ", array_merge([$formattedRut], $companyId > 0 ? [$companyId] : []));
@@ -1523,63 +1526,6 @@ final class TestProcessModel
         });
     }
 
-    public function removeUser(int $processId, int $userId): void
-    {
-        $this->removeEvaluationAttemptsForProcessUser($processId, $userId);
-        $media = new TestMediaEvidenceModel($this->db);
-        $sessions = $this->db->fetchAll('SELECT id FROM test_sessions WHERE process_id = ? AND user_id = ?', [$processId, $userId]);
-        foreach ($sessions as $session) {
-            $media->deleteForSession((int) ($session['id'] ?? 0));
-        }
-        $this->db->transaction(function (Database $db) use ($processId, $userId): void {
-            $db->execute('
-                DELETE FROM test_sessions
-                WHERE process_id = ? AND user_id = ?
-            ', [$processId, $userId]);
-            if ($this->tableExists('test_process_evaluation_assignments')) {
-                $db->execute('DELETE FROM test_process_evaluation_assignments WHERE process_id = ? AND user_id = ?', [$processId, $userId]);
-            }
-            $db->execute('DELETE FROM test_process_users WHERE process_id = ? AND user_id = ?', [$processId, $userId]);
-        });
-    }
-
-    public function removeAllUsers(int $processId): int
-    {
-        $userRows = $this->db->fetchAll('SELECT user_id FROM test_process_users WHERE process_id = ?', [$processId]);
-        $evaluationUserRows = $this->tableExists('test_process_evaluation_assignments')
-            ? $this->db->fetchAll('SELECT DISTINCT user_id FROM test_process_evaluation_assignments WHERE process_id = ?', [$processId])
-            : [];
-        $userIds = [];
-        foreach (array_merge($userRows, $evaluationUserRows) as $userRow) {
-            $userId = (int) ($userRow['user_id'] ?? 0);
-            if ($userId > 0) {
-                $userIds[$userId] = true;
-            }
-        }
-        foreach (array_keys($userIds) as $userId) {
-            $this->removeEvaluationAttemptsForProcessUser($processId, (int) $userId);
-        }
-
-        $media = new TestMediaEvidenceModel($this->db);
-        $sessions = $this->db->fetchAll('SELECT id FROM test_sessions WHERE process_id = ?', [$processId]);
-        foreach ($sessions as $session) {
-            $media->deleteForSession((int) ($session['id'] ?? 0));
-        }
-
-        return (int) $this->db->transaction(function (Database $db) use ($processId): int {
-            $countRow = $db->fetch('SELECT COUNT(*) AS total FROM test_process_users WHERE process_id = ?', [$processId]);
-            $total = (int) ($countRow['total'] ?? 0);
-
-            $db->execute('DELETE FROM test_sessions WHERE process_id = ?', [$processId]);
-            if ($this->tableExists('test_process_evaluation_assignments')) {
-                $db->execute('DELETE FROM test_process_evaluation_assignments WHERE process_id = ?', [$processId]);
-            }
-            $db->execute('DELETE FROM test_process_users WHERE process_id = ?', [$processId]);
-
-            return $total;
-        });
-    }
-
     public function processHasResults(int $processId): bool
     {
         return $this->processResultCount($this->db, $processId) > 0;
@@ -1663,9 +1609,9 @@ final class TestProcessModel
             WHERE instrument_id IN ({$instrumentPlaceholders})
               AND user_id IN ({$userPlaceholders})
               AND status IN ('assigned', 'in_progress', 'completed', 'expired')
-              AND (process_id = ? OR process_id IS NULL)
-            ORDER BY CASE WHEN process_id = ? THEN 0 ELSE 1 END ASC, id DESC
-        ", array_merge($instrumentIds, $userIds, [$processId, $processId]));
+              AND process_id = ?
+            ORDER BY id DESC
+        ", array_merge($instrumentIds, $userIds, [$processId]));
 
         $existingByPair = [];
         foreach ($rows as $row) {
@@ -1683,23 +1629,15 @@ final class TestProcessModel
 
         $created = 0;
         $existing = 0;
-        $unassignedSessionIds = [];
         foreach ($instrumentIds as $instrumentId) {
             foreach ($userIds as $userId) {
                 $row = $existingByPair[$instrumentId . ':' . $userId] ?? null;
                 if ($row) {
                     $existing++;
-                    if ($row['process_id'] === null) {
-                        $unassignedSessionIds[] = (int) $row['id'];
-                    }
                 } else {
                     $created++;
                 }
             }
-        }
-        if ($unassignedSessionIds) {
-            $placeholders = implode(',', array_fill(0, count($unassignedSessionIds), '?'));
-            $db->execute('UPDATE test_sessions SET process_id = ? WHERE id IN (' . $placeholders . ') AND process_id IS NULL', array_merge([$processId], $unassignedSessionIds));
         }
         if ($created > 0) {
             $instrumentPlaceholders = implode(',', array_fill(0, count($instrumentIds), '?'));
@@ -1714,7 +1652,7 @@ final class TestProcessModel
                       SELECT 1 FROM test_sessions existing
                       WHERE existing.instrument_id = i.id AND existing.user_id = u.id
                         AND existing.status IN ("assigned", "in_progress", "completed", "expired")
-                        AND (existing.process_id = ? OR existing.process_id IS NULL)
+                        AND existing.process_id = ?
                   )
             ', array_merge([$processId, $assignedBy], $instrumentIds, $userIds, [$processId]));
         }
@@ -1776,40 +1714,6 @@ final class TestProcessModel
         return ['created' => $created, 'existing' => $existing, 'requested' => count($formIds) * count($userIds)];
     }
 
-    private function removeEvaluationAttemptsForProcessUser(int $processId, int $userId): void
-    {
-        if (!$this->tableExists('test_process_evaluation_assignments') || $userId <= 0) {
-            return;
-        }
-
-        $rows = $this->db->fetchAll('
-            SELECT form_id
-            FROM test_process_evaluation_assignments
-            WHERE process_id = ? AND user_id = ?
-        ', [$processId, $userId]);
-        if (!$rows) {
-            return;
-        }
-
-        $evaluationDb = database('evaluaciones_encuestas');
-        $media = new EvaluationSurveyMediaEvidenceModel($evaluationDb);
-        foreach ($rows as $row) {
-            $formId = (int) ($row['form_id'] ?? 0);
-            if ($formId <= 0) {
-                continue;
-            }
-
-            $attempts = $evaluationDb->fetchAll('SELECT id FROM evaluation_survey_attempts WHERE process_id = ? AND form_id = ? AND user_id = ?', [$processId, $formId, $userId]);
-            foreach ($attempts as $attempt) {
-                $media->deleteForAttempt((int) ($attempt['id'] ?? 0));
-            }
-
-            // Las tablas de respuestas, actividad y evidencia audiovisual
-            // dependen del intento y se eliminan por las FK ON DELETE CASCADE.
-            $evaluationDb->execute('DELETE FROM evaluation_survey_attempts WHERE form_id = ? AND user_id = ?', [$formId, $userId]);
-        }
-    }
-
     public function cancelSession(int $processId, int $sessionId): bool
     {
         return $this->db->execute('
@@ -1832,58 +1736,50 @@ final class TestProcessModel
         ', [$processId, $formId, $userId]) > 0;
     }
 
-    public function resetEvaluationAssignment(int $processId, int $formId, int $userId): bool
+    /** Identifica un único intento finalizado dentro del proceso administrado. */
+    public function resetTarget(bool $test, int $id): ?array
     {
-        if (!$this->tableExists('test_process_evaluation_assignments') || $formId <= 0 || $userId <= 0) {
-            return false;
-        }
+        $actor = current_user();
+        $company = (int)($actor['company_id'] ?? 0);
+        if ($id <= 0 || !$actor || $company <= 0 || !in_array($actor['role'], ['admin','company_admin'], true)
+            || !has_result_access() || (!$test && !has_permission('manage_evaluation_surveys'))) return null;
+        $db = $test ? $this->db : database('evaluaciones_encuestas');
+        $attempts = $test ? 'test_sessions' : 'evaluation_survey_attempts';
+        $field = $test ? 'instrument_id' : 'form_id';
+        $row = $db->fetch("SELECT id,process_id,user_id,$field AS activity_id,completed_at,created_at,status
+            FROM $attempts WHERE id=? AND status IN ('completed','expired')", [$id]);
+        if (!$row || (int)$row['user_id'] === (int)$actor['id']) return null;
+        $process = (int)$row['process_id'];
+        if (!$process || !$this->can($actor,$process,self::SUPERVISOR_SESSION_PERMISSION)
+            || !$this->can($actor,$process,'view_process_results')) return null;
+        $scope = $this->db->fetch("SELECT p.name AS process_name,u.name AS participant
+            FROM test_processes p JOIN test_process_users pu ON pu.process_id=p.id
+            JOIN {$this->coreSchema}.users u ON u.id=pu.user_id AND u.company_id=p.company_id
+            WHERE p.id=? AND p.company_id=? AND pu.user_id=? AND pu.status<>'cancelled'",
+            [$process,$company,$row['user_id']]);
+        if (!$scope) return null;
+        if (!$test && !$this->db->fetch("SELECT id FROM test_process_evaluation_assignments
+            WHERE process_id=? AND user_id=? AND form_id=? AND status='assigned'",
+            [$process,$row['user_id'],$row['activity_id']])) return null;
+        $media = $test ? 'test_media_evidence' : 'evaluation_survey_media_evidence';
+        $column = $test ? 'session_id' : 'attempt_id';
+        if ($db->fetch("SELECT id FROM $media WHERE $column=? AND
+            (status IN ('recording','uploading','processing') OR processing_status IN ('queued','processing')) LIMIT 1", [$id])) return null;
+        return $row + $scope + ['test'=>$test,'actor'=>(int)$actor['id'],'company'=>$company];
+    }
 
-        $assignment = $this->db->fetch('
-            SELECT id, status
-            FROM test_process_evaluation_assignments
-            WHERE process_id = ? AND form_id = ? AND user_id = ? AND status <> "cancelled"
-            LIMIT 1
-        ', [$processId, $formId, $userId]);
-        if (!$assignment || (string) ($assignment['status'] ?? '') === 'cancelled') {
-            return false;
-        }
-
-        $otherAssignment = $this->db->fetch('
-            SELECT id
-            FROM test_process_evaluation_assignments
-            WHERE form_id = ? AND user_id = ? AND process_id <> ? AND status <> "cancelled"
-            LIMIT 1
-        ', [$formId, $userId, $processId]);
-        if ($otherAssignment) {
-            return false;
-        }
-
+    public function resetEvaluationAssignment(int $processId, int $formId, int $userId, int $attemptId): bool
+    {
         $evaluationDb = database('evaluaciones_encuestas');
-        $media = new EvaluationSurveyMediaEvidenceModel($evaluationDb);
-        $attempts = $evaluationDb->fetchAll('SELECT id FROM evaluation_survey_attempts WHERE form_id = ? AND user_id = ?', [$formId, $userId]);
-        foreach ($attempts as $attempt) {
-            $media->deleteForAttempt((int) ($attempt['id'] ?? 0));
-        }
-        $evaluationDb->execute(
-            'DELETE FROM evaluation_survey_attempts WHERE form_id = ? AND user_id = ?',
-            [$formId, $userId]
-        );
-
-        $this->db->execute('
-            UPDATE test_process_evaluation_assignments
-            SET status = "assigned"
-            WHERE process_id = ? AND form_id = ? AND user_id = ? AND status <> "cancelled"
-        ', [$processId, $formId, $userId]) > 0;
-
-        // MySQL reports 0 affected rows when the assignment was already
-        // "assigned". The reset is still successful because the attempt and
-        // its answers/evidence were removed above.
-        return (bool) $this->db->fetch('
-            SELECT id
-            FROM test_process_evaluation_assignments
-            WHERE process_id = ? AND form_id = ? AND user_id = ? AND status = "assigned"
-            LIMIT 1
-        ', [$processId, $formId, $userId]);
+        return AttemptResetStorage::transaction($evaluationDb, false, $attemptId, function (Database $db, AttemptResetStorage $files) use ($processId,$formId,$userId,$attemptId): bool {
+            $args = [$attemptId,$processId,$formId,$userId];
+            $match = "id=? AND process_id=? AND form_id=? AND user_id=? AND status IN ('completed','expired')";
+            if (!$db->fetch("SELECT id FROM evaluation_survey_attempts WHERE $match FOR UPDATE", $args)
+                || !$this->resetTarget(false,$attemptId)) return false;
+            $files->withdraw($db);
+            if ($db->execute("DELETE FROM evaluation_survey_attempts WHERE $match", $args) !== 1) throw new AttemptResetCancelled();
+            return true;
+        });
     }
 
     public function reopenEvaluationAssignment(int $processId, int $formId, int $userId, int $durationMinutes, array $authorizedBy = []): bool
@@ -2027,27 +1923,16 @@ final class TestProcessModel
 
     public function resetSession(int $processId, int $sessionId): bool
     {
-        $session = $this->db->fetch('
-            SELECT id
-            FROM test_sessions
-            WHERE id = ? AND process_id = ? AND status IN ("completed", "expired")
-            LIMIT 1
-        ', [$sessionId, $processId]);
-        if (!$session) {
-            return false;
-        }
-
-        (new TestMediaEvidenceModel($this->db))->deleteForSession($sessionId);
-        return (bool) $this->db->transaction(function (Database $db) use ($processId, $sessionId): bool {
-            $session = $db->fetch('
-                SELECT id
-                FROM test_sessions
-                WHERE id = ? AND process_id = ? AND status IN ("completed", "expired")
-                LIMIT 1
-            ', [$sessionId, $processId]);
-
-            if (!$session) {
-                return false;
+        return (bool) AttemptResetStorage::transaction($this->db, true, $sessionId, function (Database $db, AttemptResetStorage $files) use ($processId, $sessionId): bool {
+            if (!$db->fetch("SELECT id FROM test_sessions WHERE id=? AND process_id=?
+                AND status IN ('completed','expired') FOR UPDATE", [$sessionId,$processId])
+                || !$this->resetTarget(true,$sessionId)) return false;
+            $files->withdraw($db);
+            foreach (['test_audio_visual_risk_events','test_session_rollups','test_reports'] as $table) {
+                if ($this->tableExists($table)) $db->execute("DELETE FROM $table WHERE session_id=?",[$sessionId]);
+            }
+            if ($this->tableExists('test_attempt_media_keys')) {
+                $db->execute('DELETE FROM test_attempt_media_keys WHERE attempt_id=? AND process_id=?',[$sessionId,$processId]);
             }
 
             if ($this->tableExists('test_activity_events')) {
@@ -2066,16 +1951,20 @@ final class TestProcessModel
                 'expires_at = NULL',
                 'score_summary = NULL',
             ];
+            foreach (['paused_remaining_seconds','reopened_duration_minutes','audio_visual_policy'] as $column) {
+                if ($this->columnExists('test_sessions',$column)) $fields[] = $column . ' = NULL';
+            }
             if ($this->hasSessionPresenceColumn()) {
                 $fields[] = 'last_seen_at = NULL';
             }
 
-            $db->execute('
+            $updated = $db->execute('
                 UPDATE test_sessions
                 SET ' . implode(', ', $fields) . '
                 WHERE id = ? AND process_id = ?
             ', [$sessionId, $processId]);
 
+            if ($updated !== 1) throw new AttemptResetCancelled();
             return true;
         });
     }
@@ -3612,7 +3501,17 @@ final class TestProcessModel
         return $this->supportsFacialEnrollmentRequirement();
     }
 
-    private function processPolicySelect(): string
+    private function assignmentSelect(bool $checkSchema): string
+    {
+        $facial = !$checkSchema || $this->hasProcessFacialEnrollmentColumn();
+        return 'SELECT a.process_id, a.form_id, a.user_id, a.status AS assignment_status,
+                   ' . ($facial ? 'COALESCE(p.require_facial_enrollment, 0)' : '0') . ' AS require_facial_enrollment,
+                   CASE WHEN latest.status = "in_progress" THEN latest.control_mode ELSE COALESCE(f.control_mode, "off") END AS control_mode,
+                   latest.status AS latest_attempt_status,
+                   ' . $this->processPolicySelect($checkSchema) . ', ' . $this->evaluationSnapshotSelect('latest', true, $checkSchema);
+    }
+
+    private function processPolicySelect(bool $checkSchema = true): string
     {
         $columns = ['facial_enrollment_policy', 'component_validation_policy', 'audio_visual_recording_policy', 'action_logging_policy'];
         // information_schema recibe el nombre sin delimitadores; los JOIN SQL
@@ -3620,14 +3519,14 @@ final class TestProcessModel
         $testsSchema = database_name('tests');
         $selects = [];
         foreach ($columns as $column) {
-            $selects[] = $this->policySchemaColumnExists($testsSchema, 'test_processes', $column)
+            $selects[] = (!$checkSchema || $this->policySchemaColumnExists($testsSchema, 'test_processes', $column))
                 ? 'p.' . $column . ' AS ' . $column
                 : '"inherit" AS ' . $column;
         }
         return implode(', ', $selects);
     }
 
-    private function evaluationSnapshotSelect(string $alias, bool $qualified = true): string
+    private function evaluationSnapshotSelect(string $alias, bool $qualified = true, bool $checkSchema = true): string
     {
         $columns = [
             'process_facial_enrollment_required', 'process_component_validation_required',
@@ -3636,7 +3535,7 @@ final class TestProcessModel
         $evaluationSchema = database_name('evaluaciones_encuestas');
         $selects = [];
         foreach ($columns as $column) {
-            $exists = $this->policySchemaColumnExists($evaluationSchema, 'evaluation_survey_attempts', $column);
+            $exists = !$checkSchema || $this->policySchemaColumnExists($evaluationSchema, 'evaluation_survey_attempts', $column);
             if (!$exists) {
                 $selects[] = 'NULL AS ' . $column;
             } else {
@@ -3791,9 +3690,14 @@ final class TestProcessModel
         $params = [$processId];
 
         $user = current_user();
-        if ($user && (has_permission('manage_company_processes') || $this->isCompanySupervisor($user)) && !has_permission('manage_test_processes') && (int) ($user['company_id'] ?? 0) > 0) {
-            $where[] = 'u.company_id = ?';
-            $params[] = (int) $user['company_id'];
+        if ($user && $this->isCompanySupervisor($user) && (int) ($user['company_id'] ?? 0) <= 0 && !$this->isGlobalProcessAdmin()) {
+            $where[] = '1 = 0';
+        } else {
+            $companyScope = $this->companyUserScopeSql('u');
+            if ($companyScope !== '') {
+                $where[] = substr($companyScope, 4);
+                array_push($params, ...$this->companyUserScopeParams());
+            }
         }
 
         if (!$assignableProfileIds) {

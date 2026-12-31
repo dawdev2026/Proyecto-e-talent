@@ -743,7 +743,7 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 <section class="card content-panel">
-    <div class="row g-3">
+    <div class="row g-3 mt-process-summary">
         <div class="col"><div class="result-metric"><span class="result-metric-label">Usuarios</span><strong><?= (int) ($summary['users_total'] ?? 0) ?></strong></div></div>
         <div class="col"><div class="result-metric"><span class="result-metric-label">Evaluaciones</span><strong><?= (int) ($summary['instruments_total'] ?? 0) ?></strong></div></div>
         <div class="col"><div class="result-metric"><span class="result-metric-label">Completadas</span><strong><?= (int) ($summary['completed_total'] ?? 0) ?></strong></div></div>
@@ -864,7 +864,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             <p class="text-muted small mb-0">Conteo de usuarios por estado operativo de cada evaluación del proceso.</p>
                         </div>
                     </div>
-                    <div class="table-responsive">
+                    <div class="table-responsive" role="region" aria-label="Resumen por evaluación" tabindex="0">
                         <table class="table table-hover align-middle mb-0">
                             <thead>
                                 <tr>
@@ -1030,7 +1030,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         <span class="text-muted small d-none" data-demo-loading>Cargando usuarios...</span>
                     </div>
 
-                    <div class="table-responsive">
+                    <div class="table-responsive" role="region" aria-label="Usuarios disponibles" tabindex="0">
                         <table class="table table-hover align-middle app-table assignment-user-table">
                             <thead>
                                 <tr>
@@ -1127,10 +1127,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 <form
                     method="post"
                     action="<?= e(app_url('tests/processes/' . $processToken . '/remove-all-users')) ?>"
-                    data-confirm-submit="Esta accion quitara todos los usuarios del proceso y eliminara sus asignaciones, respuestas, puntajes y resultados asociados a este proceso. Deseas continuar?"
                 >
                     <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                    <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-trash me-1"></i> Remover todos</button>
+                    <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-trash me-1"></i> Revisar retiro de todos</button>
                 </form>
             <?php endif; ?>
         </div>
@@ -1141,7 +1140,7 @@ document.addEventListener('DOMContentLoaded', function () {
     <?php if (!$processUsers): ?>
         <div class="alert alert-light border mb-0">Aun no hay usuarios en este proceso.</div>
     <?php else: ?>
-        <div class="table-responsive process-progress-table-wrap">
+        <div class="table-responsive process-progress-table-wrap" role="region" aria-label="Avance de participantes" tabindex="0">
             <table class="table table-hover align-middle app-table app-data-table process-progress-table" data-page-length="25" data-export-title="Avance <?= e((string) $process['name']) ?>">
                 <thead><tr><th>Usuario</th><th>Estado</th><th>Avance</th><th>Actividades</th><th>Última actividad</th><?php if ($showProcessUserActions): ?><th class="no-sort no-export">Acciones</th><?php endif; ?></tr></thead>
                 <tbody>
@@ -1177,10 +1176,10 @@ document.addEventListener('DOMContentLoaded', function () {
                             <div class="d-flex flex-wrap gap-1">
                                 <?php if ($canViewResults && $interactionCount > 0): ?><?php $resultsUrl = route_url('test-user.results', $userId) . '?process_sid=' . rawurlencode(secure_url_token($processId, 'test_process')); ?><a class="btn btn-sm btn-outline-primary" href="<?= e($resultsUrl) ?>" data-drawer-url="<?= e($resultsUrl . '&drawer=1') ?>" data-drawer-title="Detalle del usuario" data-drawer-size="lg"><i class="bi bi-list-check me-1"></i>Ver detalle</a><?php elseif (!$canManageSessionActions): ?><span class="text-muted small">Sin detalle</span><?php endif; ?>
                                 <?php if ($canManageSessionActions): ?>
-                                    <form method="post" action="<?= e(app_url('tests/processes/' . $processToken . '/remove-user')) ?>" data-confirm-submit="Esta accion eliminara a este usuario del proceso junto con sus asignaciones, respuestas, resultados, evidencias y registros de actividad asociados. La cuenta del usuario no se eliminara. Deseas continuar?">
+                                    <form method="post" action="<?= e(app_url('tests/processes/' . $processToken . '/remove-user')) ?>">
                                         <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
                                         <input type="hidden" name="user_id" value="<?= $userId ?>">
-                                        <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-trash me-1"></i>Eliminar</button>
+                                        <button class="btn btn-sm btn-outline-danger" type="submit"><i class="bi bi-trash me-1"></i>Revisar retiro</button>
                                     </form>
                                 <?php endif; ?>
                             </div>

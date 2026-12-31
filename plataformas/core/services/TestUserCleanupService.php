@@ -20,68 +20,6 @@ final class TestUserCleanupService
         ];
     }
 
-    public function delete(int $companyId, string $confirmationPrefix): array
-    {
-        [$company, $userIds] = $this->context($companyId);
-        $prefix = trim((string) ($company['url_prefix'] ?? ''));
-        if ($prefix === '' || !hash_equals($prefix, trim($confirmationPrefix))) {
-            throw new InvalidArgumentException('El prefijo de confirmacion no coincide.');
-        }
-
-        if ($userIds === []) {
-            return ['company' => $company, 'users' => 0];
-        }
-
-        $tests = database('tests');
-        $evaluations = database('evaluaciones_encuestas');
-        $interviews = database('interviews');
-        $core = database('core');
-
-        $sessionIds = $this->ids($tests->fetchAll(
-            'SELECT id FROM test_sessions WHERE ' . $this->inCondition('user_id', $userIds),
-            $userIds
-        ));
-
-        $tests->transaction(function (Database $db) use ($userIds, $sessionIds): void {
-            $this->deleteIfTable($db, 'test_process_evaluation_assignments', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'test_activity_events', 'user_id', $userIds);
-            // Las tablas de respuestas y evidencias dependen de la sesion y se eliminan por FK CASCADE.
-            $this->deleteByIds($db, 'test_sessions', 'id', $sessionIds);
-            $this->deleteIfTable($db, 'test_session_rollups', 'user_id', $userIds);
-        });
-
-        $evaluations->transaction(function (Database $db) use ($userIds): void {
-            $this->deleteIfTable($db, 'evaluation_survey_attempts', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'evaluation_survey_media_access_audit', 'actor_user_id', $userIds);
-        });
-
-        $interviews->transaction(function (Database $db) use ($userIds): void {
-            $this->deleteIfTable($db, 'interview_appointments', 'candidate_user_id', $userIds);
-        });
-
-        $core->transaction(function (Database $db) use ($userIds): void {
-            // Estas tablas tienen FK RESTRICT hacia users y deben limpiarse antes del usuario.
-            $this->deleteIfTable($db, 'report_generation_batch_items', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'report_execution_logs', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'user_field_values', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'password_reset_tokens', 'user_id', $userIds);
-            $this->deleteIfTable($db, 'login_verification_codes', 'user_id', $userIds);
-            $this->deleteByIds($db, 'users', 'id', $userIds);
-        });
-
-        security_log(sprintf(
-            'Limpieza de usuarios de prueba: company_id=%d, users_deleted=%d, actor_user_id=%d',
-            $companyId,
-            count($userIds),
-            (int) (current_user()['id'] ?? 0)
-        ));
-
-        foreach ($sessionIds as $sessionId) {
-            $this->removeDirectory(BASE_PATH . '/storage/test-evidence/sessions/' . $sessionId, BASE_PATH . '/storage/test-evidence/sessions');
-        }
-
-        return ['company' => $company, 'users' => count($userIds)];
-    }
 
     /** @return array{0: array<string,mixed>, 1: list<int>} */
     private function context(int $companyId): array
@@ -109,21 +47,6 @@ final class TestUserCleanupService
     }
 
     /** @param list<int> $ids */
-    private function deleteIfTable(Database $db, string $table, string $column, array $ids): void
-    {
-        if ($this->tableExists($db, $table)) {
-            $this->deleteByIds($db, $table, $column, $ids);
-        }
-    }
-
-    /** @param list<int> $ids */
-    private function deleteByIds(Database $db, string $table, string $column, array $ids): void
-    {
-        if ($ids !== []) {
-            $db->execute('DELETE FROM ' . $table . ' WHERE ' . $this->inCondition($column, $ids), $ids);
-        }
-    }
-
     private function tableExists(Database $db, string $table): bool
     {
         return $db->fetch('SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1', [$table]) !== null;
@@ -139,19 +62,5 @@ final class TestUserCleanupService
     private function inCondition(string $column, array $ids): string
     {
         return $column . ' IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
-    }
-
-    private function removeDirectory(string $path, string $allowedRoot): void
-    {
-        $base = realpath($allowedRoot);
-        $target = realpath($path);
-        if ($target === false || $base === false || !str_starts_with($target . DIRECTORY_SEPARATOR, $base . DIRECTORY_SEPARATOR)) {
-            return;
-        }
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($target, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
-        foreach ($iterator as $item) {
-            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
-        }
-        rmdir($target);
     }
 }

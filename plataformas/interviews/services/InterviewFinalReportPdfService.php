@@ -406,7 +406,7 @@ final class InterviewFinalReportPdfService
         $pdf->roundedBox(48, 395, 500, 180, $light, $light, 0.5);
         $this->coverField($pdf, 70, 430, 'POSTULANTE', (string) ($appointment['candidate_name'] ?? 'Sin dato'));
         $this->coverField($pdf, 315, 430, 'CARGO AL QUE POSTULA', $profileTitle);
-        $this->coverField($pdf, 70, 485, 'CLIENTE / INSTITUCIÓN', (string) ($appointment['company_name'] ?? 'CARABINEROS'));
+        $this->coverField($pdf, 70, 485, 'CLIENTE / INSTITUCIÓN', trim((string) ($appointment['company_name'] ?? '')));
         $this->coverField($pdf, 315, 485, 'PROCESO DE SELECCIÓN', (string) ($appointment['process_name'] ?? 'Sin dato'));
         $this->coverField($pdf, 70, 525, 'PSICÓLOGO EVALUADOR', (string) ($coverData['evaluator'] ?? 'No confirmado'));
         $this->coverField($pdf, 315, 525, 'FECHA DE EVALUACIÓN', (string) ($coverData['date'] ?? 'Pendiente'));

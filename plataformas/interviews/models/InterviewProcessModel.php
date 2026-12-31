@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 final class InterviewProcessModel
 {
+    public const MAX_JOB_ATTEMPTS = 3;
+
     private Database $db;
     private string $coreSchema;
     private string $testsSchema;
@@ -556,6 +558,71 @@ final class InterviewProcessModel
         return $document;
     }
 
+    // El documento es la unidad de trabajo. Solo los PDF registrados por esta versión
+    // llevan códigos OCR1. Las filas anteriores no se reclasifican ni se reprocesan.
+    public const PDF_PENDING = 'OCR1:queued:0';
+    public const PDF_FAILED = 'OCR1:failed:3';
+
+    public function claimPendingPdf(): ?array
+    {
+        if (PHP_SAPI !== 'cli') {
+            throw new LogicException('La extracción corresponde al trabajador de entrevistas.');
+        }
+
+        // El diagnóstico pendiente identifica reserva o reintento. updated_at es el
+        // reloj de MySQL y los cambios de código hacen que cada reserva sea única.
+        $doc = $this->db->fetch('
+            SELECT id, process_id, candidate_user_id, appointment_id, storage_path, file_size,
+                   sha256, processing_error
+            FROM interview_documents
+            WHERE processing_status = "pending" AND mime_type = "application/pdf"
+              AND (processing_error = "OCR1:queued:0"
+                OR (processing_error IN ("OCR1:retry:1","OCR1:retry:2")
+                    AND updated_at <= DATE_SUB(NOW(), INTERVAL 5 SECOND))
+                OR (processing_error IN ("OCR1:reserved:1","OCR1:reserved:2","OCR1:reserved:3")
+                    AND updated_at <= DATE_SUB(NOW(), INTERVAL 15 MINUTE)))
+            ORDER BY created_at, id LIMIT 1
+        ');
+        if (!$doc) {
+            return null;
+        }
+
+        $attempt = 1 + (int) substr($doc['processing_error'], -1);
+        $expired = $attempt > self::MAX_JOB_ATTEMPTS;
+        $reservation = $expired ? self::PDF_FAILED : 'OCR1:reserved:' . $attempt;
+        $changed = $this->db->execute('
+            UPDATE interview_documents SET processing_status = ?, processing_error = ?
+            WHERE id = ? AND processing_status = "pending" AND processing_error = ?
+              AND process_id <=> ? AND candidate_user_id <=> ? AND appointment_id <=> ?
+              AND sha256 = ? AND storage_path = ? AND mime_type = "application/pdf"
+        ', [$expired ? 'failed' : 'pending', $reservation, $doc['id'], $doc['processing_error'],
+            $doc['process_id'], $doc['candidate_user_id'], $doc['appointment_id'], $doc['sha256'], $doc['storage_path']]);
+        if ($changed !== 1) {
+            return null;
+        }
+        return $doc + ['attempt' => $attempt, 'reservation' => $reservation, 'expired' => $expired];
+    }
+
+    public function finishPdf(array $doc, ?string $text): void
+    {
+        if (PHP_SAPI !== 'cli' || $doc['expired']) {
+            throw new LogicException('Se requiere una reserva vigente del trabajador.');
+        }
+        $ready = $text !== null && trim($text) !== '';
+        $retry = !$ready && $doc['attempt'] < self::MAX_JOB_ATTEMPTS;
+        // No sobrescribir una reserva posterior ni publicar en otro contexto.
+        $this->db->execute('
+            UPDATE interview_documents SET processing_status = ?, processing_error = ?, extracted_text = ?
+            WHERE id = ? AND processing_status = "pending" AND processing_error = ?
+              AND process_id <=> ? AND candidate_user_id <=> ? AND appointment_id <=> ?
+              AND sha256 = ? AND storage_path = ? AND mime_type = "application/pdf"
+              AND updated_at > DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+        ', [$ready ? 'ready' : ($retry ? 'pending' : 'failed'),
+            $ready ? null : ($retry ? 'OCR1:retry:' . $doc['attempt'] : self::PDF_FAILED),
+            $ready ? $text : null, $doc['id'], $doc['reservation'], $doc['process_id'],
+            $doc['candidate_user_id'], $doc['appointment_id'], $doc['sha256'], $doc['storage_path']]);
+    }
+
     public function addDocument(?int $appointmentId, array $document, int $uploadedBy): int
     {
         $processId = (int) ($document['process_id'] ?? 0);
@@ -715,6 +782,57 @@ final class InterviewProcessModel
         ', [$appointmentId, $type]);
     }
 
+    /** Encola la solicitud de Agenda sin generar el documento en la petición web. */
+    public function requestFinalReport(int $appointmentId): string
+    {
+        $this->assertScopedAppointment($appointmentId);
+
+        return $this->db->retryableTransaction(function () use ($appointmentId): string {
+            // Serializar solicitudes de la misma cita, sin bloquear durante la generación.
+            $appointment = $this->db->fetch('
+                SELECT final_report_status FROM interview_appointments WHERE id = ? FOR UPDATE
+            ', [$appointmentId]);
+            if (!$appointment) {
+                throw new RuntimeException('Entrevista no encontrada.');
+            }
+            if ($appointment['final_report_status'] === 'ready') {
+                return 'ready';
+            }
+
+            $job = $this->db->fetch('
+                SELECT id, status, attempts FROM interview_report_jobs
+                WHERE appointment_id = ? AND job_type = "final_report"
+                  AND status IN ("pending", "processing", "failed")
+                ORDER BY (status = "failed"), id DESC LIMIT 1 FOR UPDATE
+            ', [$appointmentId]);
+
+            // Una segunda solicitud no renueva la reserva ni repone intentos en curso.
+            if (!$job) {
+                $this->db->insert('
+                    INSERT INTO interview_report_jobs (appointment_id, job_type, status)
+                    VALUES (?, "final_report", "pending")
+                ', [$appointmentId]);
+            } elseif ($job['status'] === 'failed'
+                || ($job['status'] === 'pending' && (int) $job['attempts'] >= self::MAX_JOB_ATTEMPTS)) {
+                $this->db->execute('
+                    UPDATE interview_report_jobs
+                    SET status = "pending", attempts = 0, locked_at = NULL, last_error = NULL
+                    WHERE id = ? AND appointment_id = ? AND job_type = "final_report"
+                ', [(int) $job['id'], $appointmentId]);
+            } else {
+                return $job['status'];
+            }
+
+            // Conservar la versión anterior hasta que el worker publique la sustitución.
+            $this->db->execute('
+                UPDATE interview_appointments
+                SET final_report_status = "pending", final_report_error = NULL
+                WHERE id = ?
+            ', [$appointmentId]);
+            return 'pending';
+        });
+    }
+
     public function retryJob(int $appointmentId, string $type): void
     {
         $this->assertScopedAppointment($appointmentId);
@@ -735,22 +853,54 @@ final class InterviewProcessModel
         ', [$type]);
     }
 
-    public function claimPendingJob(string $type, int $maxAttempts = 3, ?int $appointmentId = null): ?array
+    public function claimPendingJob(string $type, int $maxAttempts = self::MAX_JOB_ATTEMPTS, ?int $appointmentId = null): ?array
     {
-        $this->db->execute('
-            UPDATE interview_report_jobs
-            SET status = "pending", locked_at = NULL
-            WHERE status = "processing" AND locked_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)
-        ');
+        // Una reserva vencida no puede volver a la cola si agotó sus intentos.
+        // El estado de Agenda y el del trabajo cambian en la misma escritura.
+        if ($type === 'final_report') {
+            $filter = $appointmentId === null ? '' : ' AND j.appointment_id = ?';
+            $error = 'La reserva del informe superó los 15 minutos.';
+            $params = [$maxAttempts, $error, $maxAttempts, $error];
+            if ($appointmentId !== null) {
+                $params[] = $appointmentId;
+            }
+            $this->db->execute('
+                UPDATE interview_report_jobs j
+                JOIN interview_appointments a ON a.id = j.appointment_id
+                SET j.status = IF(j.attempts >= ?, "failed", "pending"),
+                    j.locked_at = NULL, j.last_error = ?,
+                    a.final_report_status = IF(j.attempts >= ?, "failed", "pending"),
+                    a.final_report_error = ?
+                WHERE j.status = "processing" AND j.job_type = "final_report"
+                  AND j.locked_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+                  AND a.final_report_status <> "ready"' . $filter, $params);
+        } else {
+            $this->db->execute('
+                UPDATE interview_report_jobs
+                SET status = "pending", locked_at = NULL
+                WHERE status = "processing" AND job_type = ?
+                  AND locked_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+            ', [$type]);
+        }
 
         $appointmentSql = $appointmentId !== null ? ' AND appointment_id = ?' : '';
         $jobParams = [$type];
         if ($appointmentId !== null) {
             $jobParams[] = $appointmentId;
         }
+        // Una guía en espera no consume intentos ni impide preparar las otras citas.
+        if ($type === 'moderator_brief') {
+            $appointmentSql .= ' AND NOT EXISTS (
+                SELECT 1 FROM interview_appointments a
+                JOIN interview_documents d ON (d.appointment_id = a.id OR
+                    (d.process_id = a.process_id AND (d.candidate_user_id IS NULL OR d.candidate_user_id = a.candidate_user_id)))
+                WHERE a.id = interview_report_jobs.appointment_id AND d.mime_type = "application/pdf"
+                  AND d.processing_status IN ("pending", "failed") AND d.processing_error LIKE "OCR1:%"
+            )';
+        }
         $jobParams[] = $maxAttempts;
         $job = $this->db->fetch('
-            SELECT * FROM interview_report_jobs
+            SELECT *, NOW() AS claim_time FROM interview_report_jobs
             WHERE job_type = ? AND status = "pending"' . $appointmentSql . ' AND attempts < ?
             ORDER BY created_at ASC, id ASC
             LIMIT 1
@@ -761,13 +911,15 @@ final class InterviewProcessModel
 
         $changed = $this->db->execute('
             UPDATE interview_report_jobs
-            SET status = "processing", attempts = attempts + 1, locked_at = NOW()
-            WHERE id = ? AND status = "pending" AND attempts < ?
-        ', [(int) $job['id'], $maxAttempts]);
+            SET status = "processing", attempts = attempts + 1, locked_at = ?
+            WHERE id = ? AND status = "pending" AND attempts < ? AND attempts = ?
+        ', [$job['claim_time'], (int) $job['id'], $maxAttempts, (int) $job['attempts']]);
         if ($changed !== 1) {
             return null;
         }
 
+        $job['locked_at'] = $job['claim_time'];
+        unset($job['claim_time']);
         $job['status'] = 'processing';
         $job['attempts'] = (int) $job['attempts'] + 1;
         return $job;
@@ -780,6 +932,29 @@ final class InterviewProcessModel
             SET status = "processing", attempts = attempts + 1, locked_at = NOW()
             WHERE id = ?
         ', [$jobId]);
+    }
+
+    // Si llega un documento mientras se prepara la guía, devolver su reserva sin
+    // consumir un intento. El trabajador volverá a seleccionarla al tener texto.
+    public function deferBriefIfChanged(array $job, array $appointment, array $context): bool
+    {
+        $current = $this->documents((int) $appointment['id']);
+        $changed = array_map('intval', array_column($current, 'id')) !== array_column($context['documents'], 'id');
+        foreach ($current as $index => $doc) {
+            if ($doc['mime_type'] === 'application/pdf' && (str_starts_with((string) $doc['processing_error'], 'OCR1:')
+                || ($context['documents'][$index]['status'] ?? '') !== $doc['processing_status'])) {
+                $changed = true;
+                break;
+            }
+        }
+        if ($changed) {
+            $this->db->execute('
+                UPDATE interview_report_jobs SET status = "pending", locked_at = NULL, attempts = attempts - 1
+                WHERE id = ? AND job_type = "moderator_brief" AND status = "processing"
+                  AND attempts = ? AND locked_at = ?
+            ', [$job['id'], $job['attempts'], $job['locked_at']]);
+        }
+        return $changed;
     }
 
     public function completeBrief(int $appointmentId, int $jobId, array $brief): void
@@ -804,26 +979,33 @@ final class InterviewProcessModel
         $pending ? $this->resetJob($jobId, $error) : $this->failJob($jobId, $error);
     }
 
-    public function completeFinalReport(int $appointmentId, int $jobId, array $report, string $html): void
+    public function completeFinalReport(int $appointmentId, int $jobId, array $report, string $html, int $attempt, string $lockedAt): void
     {
         $this->assertScopedAppointment($appointmentId);
+        // Solo puede publicar el intento que conserva la reserva.
         $this->db->execute('
-            UPDATE interview_appointments
-            SET final_report_status = "ready", final_report_json = ?, final_report_html = ?, final_report_error = NULL, final_report_generated_at = NOW()
-            WHERE id = ?
-        ', [json_encode($report, JSON_UNESCAPED_UNICODE), $html, $appointmentId]);
-        $this->completeJob($jobId);
+            UPDATE interview_report_jobs j
+            JOIN interview_appointments a ON a.id = j.appointment_id
+            SET a.final_report_status = "ready", a.final_report_json = ?, a.final_report_html = ?,
+                a.final_report_error = NULL, a.final_report_generated_at = NOW(),
+                j.status = "done", j.locked_at = NULL, j.last_error = NULL
+            WHERE j.id = ? AND j.appointment_id = ? AND j.job_type = "final_report"
+              AND j.status = "processing" AND j.attempts = ? AND j.locked_at = ?
+        ', [json_encode($report, JSON_UNESCAPED_UNICODE), $html, $jobId, $appointmentId, $attempt, $lockedAt]);
     }
 
-    public function failFinalReport(int $appointmentId, int $jobId, string $error, bool $pending): void
+    public function failFinalReport(int $appointmentId, int $jobId, string $error, bool $pending, int $attempt, string $lockedAt): void
     {
         $this->assertScopedAppointment($appointmentId);
+        $status = $pending ? 'pending' : 'failed';
         $this->db->execute('
-            UPDATE interview_appointments
-            SET final_report_status = ?, final_report_error = ?
-            WHERE id = ?
-        ', [$pending ? 'pending' : 'failed', $error, $appointmentId]);
-        $pending ? $this->resetJob($jobId, $error) : $this->failJob($jobId, $error);
+            UPDATE interview_report_jobs j
+            JOIN interview_appointments a ON a.id = j.appointment_id
+            SET a.final_report_status = ?, a.final_report_error = ?,
+                j.status = ?, j.locked_at = NULL, j.last_error = ?
+            WHERE j.id = ? AND j.appointment_id = ? AND j.job_type = "final_report"
+              AND j.status = "processing" AND j.attempts = ? AND j.locked_at = ?
+        ', [$status, $error, $status, $error, $jobId, $appointmentId, $attempt, $lockedAt]);
     }
 
     public function reportContext(array $appointment): array
@@ -927,9 +1109,9 @@ final class InterviewProcessModel
      * This lets callers reuse a ready brief when an edit did not change its
      * source material.
      */
-    public function moderatorBriefSourceFingerprint(array $appointment): string
+    public function moderatorBriefSourceFingerprint(array $appointment, ?array $context = null): string
     {
-        $context = $this->reportContext($appointment);
+        $context ??= $this->reportContext($appointment);
         $source = [
             'candidate_id' => (int) ($appointment['candidate_user_id'] ?? 0),
             'test_process_id' => (int) ($appointment['test_process_id'] ?? 0),

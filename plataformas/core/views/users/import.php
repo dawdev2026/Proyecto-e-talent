@@ -1,5 +1,6 @@
 <?php
 $previewRows = $preview['rows'] ?? [];
+$previewCount = (int) ($preview['summary']['processed'] ?? count($previewRows));
 $hasPreview = (bool) $preview;
 $hasErrors = $hasPreview && empty($preview['valid']);
 $summary = $preview['summary'] ?? [
@@ -102,7 +103,7 @@ $errorSummary = $preview['error_summary'] ?? [
             <div>
                 <p class="text-uppercase text-primary fw-bold small mb-1">Previsualizacion editable</p>
                 <h2 class="h4 fw-bold mb-1"><?= e($preview['uploaded_name'] ?? 'Archivo validado') ?></h2>
-                <p class="text-muted mb-0"><span data-import-total-rows><?= count($previewRows) ?></span> filas · <span data-import-created><?= (int) ($preview['created'] ?? 0) ?></span> nuevas · <span data-import-updated><?= (int) ($preview['updated'] ?? 0) ?></span> actualizaciones</p>
+                <p class="text-muted mb-0"><span data-import-total-rows><?= $previewCount ?></span> filas · <span data-import-created><?= (int) ($preview['created'] ?? 0) ?></span> nuevas · <span data-import-updated><?= (int) ($preview['updated'] ?? 0) ?></span> actualizaciones</p>
             </div>
         </div>
 
@@ -133,7 +134,7 @@ $errorSummary = $preview['error_summary'] ?? [
             <div class="import-error-summary-heading">
                 <div>
                     <p class="text-uppercase text-primary fw-bold small mb-1">Resumen de errores encontrados</p>
-                    <h3 class="h5 fw-bold mb-0"><span data-import-error-total><?= (int) ($errorSummary['total_errors'] ?? 0) ?></span> errores detectados</h3>
+                    <h3 class="h5 fw-bold mb-0"><span data-import-error-total><?= (int) ($errorSummary['total_errors'] ?? 0) ?></span> <span data-import-error-unit><?= (int) $errorSummary['total_errors'] === 1 ? 'error detectado' : 'errores detectados' ?></span></h3>
                 </div>
                 <form method="post" class="m-0 <?= (int) ($errorSummary['age_errors'] ?? 0) > 0 ? '' : 'd-none' ?>" data-import-age-recalculate-action data-processing-message="Recalculando edades desde fecha de nacimiento...">
                     <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
@@ -167,7 +168,7 @@ $errorSummary = $preview['error_summary'] ?? [
         </div>
 
         <?php if (!empty($preview['global_errors'])): ?>
-            <div class="alert alert-danger" data-inline-alert data-import-status-alert>
+            <div class="alert alert-danger" data-inline-alert data-import-status-alert role="status" aria-live="polite" aria-atomic="true" tabindex="-1">
                 <div class="fw-semibold mb-2">Problemas generales</div>
                 <ul class="mb-0">
                     <?php foreach ($preview['global_errors'] as $error): ?>
@@ -176,14 +177,14 @@ $errorSummary = $preview['error_summary'] ?? [
                 </ul>
             </div>
         <?php elseif (!empty($preview['valid'])): ?>
-            <div class="alert alert-success" data-inline-alert data-import-status-alert>Validacion correcta. Asi se cargaran los datos al confirmar.</div>
+            <div class="alert alert-success" data-inline-alert data-import-status-alert role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Validacion correcta. Asi se cargaran los datos al confirmar.</div>
         <?php else: ?>
-            <div class="alert alert-warning" data-inline-alert data-import-status-alert>Hay problemas pendientes. Revisa la columna final de cada fila para ver que corregir.</div>
+            <div class="alert alert-warning" data-inline-alert data-import-status-alert role="status" aria-live="polite" aria-atomic="true" tabindex="-1">Hay problemas pendientes. Revisa la columna final de cada fila para ver que corregir.</div>
         <?php endif; ?>
 
-        <?php if ($previewRows): ?>
+        <?php if ($previewCount > 0): ?>
             <div class="import-preview-scroll">
-                <table class="table import-preview-table app-data-table"
+                <table class="table import-preview-table app-data-table" data-scroll-label="Vista previa de usuarios"
                     data-server-url="<?= e(app_url('users/import/preview-data')) ?>"
                     data-page-length="25"
                     data-export-excel="false"
@@ -221,10 +222,10 @@ $errorSummary = $preview['error_summary'] ?? [
             <form method="post" class="import-apply-footer">
                 <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
                 <input type="hidden" name="import_action" value="apply">
-                <button class="btn btn-success px-4" type="submit" data-import-apply-button <?= !empty($preview['valid']) ? '' : 'disabled' ?>>
+                <button class="btn btn-success px-4" type="submit" data-import-apply-button aria-describedby="import-apply-hint" <?= !empty($preview['valid']) ? '' : 'disabled' ?>>
                     <i class="bi bi-cloud-upload me-1"></i> Cargar al sistema
                 </button>
-                <span class="text-muted small" data-import-apply-hint><?= empty($preview['valid']) ? 'Disponible solo cuando la previsualizacion no tenga errores.' : 'Aplicara las filas validadas en esta previsualizacion.' ?></span>
+                <span class="text-muted small" id="import-apply-hint" data-import-apply-hint><?= empty($preview['valid']) ? 'Disponible solo cuando la previsualizacion no tenga errores.' : 'Aplicara las filas validadas en esta previsualizacion.' ?></span>
             </form>
         <?php endif; ?>
 

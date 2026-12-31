@@ -214,7 +214,7 @@ final class AuthController extends Controller
             $mail,
             (string) $user['email'],
             'Código de verificación de e-talent',
-            '<p>Hola ' . e((string) ($user['name'] ?? '')) . ',</p><p>Tu código de verificación es:</p><p style="font-size:28px;font-weight:bold;letter-spacing:6px">' . e($issued['code']) . '</p><p>Este código vence en ' . $minutes . ' minutos y solo el último código generado es válido.</p>'
+            '<div lang="es" class="mt-mail" style="color-scheme:light dark;background:#f4f6f1;background:light-dark(#f4f6f1,#101813);color:#0f181f;color:light-dark(#0f181f,#f5f8f2);font:16px/1.55 Inter,Arial,sans-serif;padding:24px 12px;overflow-wrap:anywhere"><div class="mt-message" style="max-width:480px;margin:auto;padding:24px 20px;background:#fff;background:light-dark(#fff,#1a251f);border:1px solid #d9dce0;border-radius:16px"><div class="mt-word" style="color:#3f5237;color:light-dark(#3f5237,#d7eaca);font-size:21px;font-weight:800;letter-spacing:-.8px">Metricatest </div><h1 style="margin:16px 0;font-size:24px;line-height:1.25">Verifica tu acceso </h1><p>Hola ' . e((string) ($user['name'] ?? '')) . ',</p> <p>Tu código de verificación es:</p> <p class="mt-number" style="font-size:26px;font-weight:700;letter-spacing:4px;background:#e3ebde;background:light-dark(#e3ebde,#2c4133);color:#3f5237;color:light-dark(#3f5237,#d7eaca);text-align:center;border-radius:10px;padding:14px 4px">' . e($issued['code']) . '</p> <p>Este código vence en ' . $minutes . ' minutos y solo el último código generado es válido.</p></div></div>'
         );
     }
 
@@ -315,7 +315,7 @@ final class AuthController extends Controller
                 $mail,
                 (string) $issued['email'],
                 'Restablecer clave de e-talent',
-                '<p>Hola ' . e((string) $issued['name']) . ',</p><p>Restablece tu clave en este enlace:</p><p><a href="' . e($link) . '">' . e($link) . '</a></p><p>El enlace expira en 60 minutos.</p>'
+                '<div lang="es" class="mt-mail" style="color-scheme:light dark;background:#f4f6f1;background:light-dark(#f4f6f1,#101813);color:#0f181f;color:light-dark(#0f181f,#f5f8f2);font:16px/1.55 Inter,Arial,sans-serif;padding:24px 12px;overflow-wrap:anywhere"><div class="mt-message" style="max-width:480px;margin:auto;padding:24px 20px;background:#fff;background:light-dark(#fff,#1a251f);border:1px solid #d9dce0;border-radius:16px"><div class="mt-word" style="color:#3f5237;color:light-dark(#3f5237,#d7eaca);font-size:21px;font-weight:800;letter-spacing:-.8px">Metricatest </div><h1 style="margin:16px 0;font-size:24px;line-height:1.25">Restablece tu clave </h1><p>Hola ' . e((string) $issued['name']) . ',</p> <p>Restablece tu clave en este enlace:</p> <p><a style="color:#3f5237;color:light-dark(#3f5237,#d7eaca);text-decoration:underline;word-break:break-all" href="' . e($link) . '">' . e($link) . '</a></p> <p>El enlace expira en 60 minutos.</p></div></div>'
             );
         } catch (Throwable $exception) {
             security_log('No se pudo enviar recuperación de clave por SMTP: ' . $exception->getMessage());

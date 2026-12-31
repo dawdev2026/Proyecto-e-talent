@@ -19,6 +19,10 @@ foreach ($argv as $argument) {
 do {
     $controller = new InterviewController();
     $processed = 0;
+    // Una extracción por vuelta. No reservar desde HTTP ni esperar dentro de una transacción.
+    if ($controller->processOnePdf()) {
+        $processed++;
+    }
     $types = ['moderator_brief', 'final_report'];
 
     foreach ($types as $type) {

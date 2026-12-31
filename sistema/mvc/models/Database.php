@@ -3,7 +3,8 @@ declare(strict_types=1);
 
 final class Database
 {
-    private PDO $pdo;
+    private ?PDO $pdo = null;
+    private ?Closure $connector;
     /** @var array<string, PDOStatement> */
     private array $statements = [];
     private int $transactionDepth = 0;
@@ -13,6 +14,25 @@ final class Database
     private string $queryProfileLogPath;
 
     public function __construct(array $config)
+    {
+        $this->queryProfilingEnabled = filter_var($config['query_profiling'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $this->slowQueryThresholdMs = max(0.0, (float) ($config['slow_query_ms'] ?? 300));
+        $this->querySampleRate = max(0.0, min(1.0, (float) ($config['query_sample_rate'] ?? 0)));
+        $this->queryProfileLogPath = trim((string) ($config['query_profile_log'] ?? ''));
+        if ($this->queryProfilingEnabled && $this->queryProfileLogPath === '') {
+            $this->queryProfileLogPath = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'e_talent-slow-queries.log';
+        }
+        // Varios controladores construyen modelos de módulos que no consultan.
+        // Cada conexión conserva su propia configuración hasta el primer uso.
+        $this->connector = static fn(): PDO => self::connect($config);
+    }
+
+    public function __debugInfo(): array
+    {
+        return ['connected' => $this->pdo !== null, 'transactionDepth' => $this->transactionDepth];
+    }
+
+    private static function connect(array $config): PDO
     {
         $dsn = !empty($config['socket'])
             ? sprintf(
@@ -30,14 +50,7 @@ final class Database
             );
 
         $persistent = filter_var($config['persistent'] ?? false, FILTER_VALIDATE_BOOLEAN);
-        $this->queryProfilingEnabled = filter_var($config['query_profiling'] ?? false, FILTER_VALIDATE_BOOLEAN);
-        $this->slowQueryThresholdMs = max(0.0, (float) ($config['slow_query_ms'] ?? 300));
-        $this->querySampleRate = max(0.0, min(1.0, (float) ($config['query_sample_rate'] ?? 0)));
-        $this->queryProfileLogPath = trim((string) ($config['query_profile_log'] ?? ''));
-        if ($this->queryProfilingEnabled && $this->queryProfileLogPath === '') {
-            $this->queryProfileLogPath = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'e_talent-slow-queries.log';
-        }
-        $this->pdo = new PDO($dsn, $config['username'], $config['password'], [
+        $pdo = new PDO($dsn, $config['username'], $config['password'], [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
@@ -54,18 +67,23 @@ final class Database
         // los procesos están almacenados como hora local de Chile.
         $localTimezone = new DateTimeZone(date_default_timezone_get());
         $utcOffset = (new DateTimeImmutable('now', $localTimezone))->format('P');
-        $this->pdo->prepare('SET time_zone = ?')->execute([$utcOffset]);
+        $pdo->prepare('SET time_zone = ?')->execute([$utcOffset]);
+        return $pdo;
     }
 
     public function pdo(): PDO
     {
+        if ($this->pdo === null) {
+            $this->pdo = ($this->connector)();
+            $this->connector = null;
+        }
         return $this->pdo;
     }
 
     public function query(string $sql, array $params = []): PDOStatement
     {
         $startedAt = $this->queryProfilingEnabled ? hrtime(true) : 0;
-        $stmt = $this->statements[$sql] ??= $this->pdo->prepare($sql);
+        $stmt = $this->statements[$sql] ??= $this->pdo()->prepare($sql);
         $stmt->closeCursor();
         try {
             $stmt->execute($params);
@@ -125,7 +143,7 @@ final class Database
     public function insert(string $sql, array $params = []): int
     {
         $this->query($sql, $params);
-        return (int) $this->pdo->lastInsertId();
+        return (int) $this->pdo()->lastInsertId();
     }
 
     public function execute(string $sql, array $params = []): int
@@ -133,43 +151,67 @@ final class Database
         return $this->query($sql, $params)->rowCount();
     }
 
-    public function transaction(callable $callback)
+    /**
+     * Solo para escrituras SQL sin efectos externos. InnoDB revierte toda la
+     * transacción al elegir una víctima de deadlock, no solo la última consulta.
+     */
+    public function retryableTransaction(callable $callback)
     {
-        $isRootTransaction = $this->transactionDepth === 0;
-        $savepoint = 'e_talent_sp_' . $this->transactionDepth;
-
-        if ($isRootTransaction) {
-            $this->pdo->beginTransaction();
-        } else {
-            $this->pdo->exec('SAVEPOINT ' . $savepoint);
+        if ($this->transactionDepth > 0) {
+            // La transacción exterior es la única que puede decidir repetir.
+            return $this->transaction($callback);
         }
 
-        $this->transactionDepth++;
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return $this->transaction($callback);
+            } catch (PDOException $error) {
+                if ((int) ($error->errorInfo[1] ?? 0) !== 1213 || $attempt >= 3 || $this->pdo === null || $this->pdo->inTransaction()) {
+                    throw $error;
+                }
+                usleep(random_int(5000, 20000) * $attempt);
+            }
+        }
+    }
+
+    public function transaction(callable $callback)
+    {
+        $entryDepth = $this->transactionDepth;
+        $isRootTransaction = $entryDepth === 0;
+        $savepoint = 'e_talent_sp_' . $entryDepth;
+
+        if ($isRootTransaction) {
+            $this->pdo()->beginTransaction();
+        } else {
+            $this->pdo->query('SAVEPOINT ' . $savepoint);
+        }
+
+        $this->transactionDepth = $entryDepth + 1;
 
         try {
             $result = $callback($this);
-            $this->transactionDepth--;
 
             if ($isRootTransaction) {
                 $this->pdo->commit();
             } else {
-                $this->pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                $this->pdo->query('RELEASE SAVEPOINT ' . $savepoint);
             }
 
             return $result;
         } catch (Throwable $exception) {
-            $this->transactionDepth = max(0, $this->transactionDepth - 1);
-
             if ($this->pdo->inTransaction()) {
                 if ($isRootTransaction) {
                     $this->pdo->rollBack();
-                } else {
-                    $this->pdo->exec('ROLLBACK TO SAVEPOINT ' . $savepoint);
-                    $this->pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                } elseif (!($exception instanceof PDOException && (int) ($exception->errorInfo[1] ?? 0) === 1213)) {
+                    // MySQL elimina los savepoints al revertir por deadlock.
+                    $this->pdo->query('ROLLBACK TO SAVEPOINT ' . $savepoint);
+                    $this->pdo->query('RELEASE SAVEPOINT ' . $savepoint);
                 }
             }
 
             throw $exception;
+        } finally {
+            $this->transactionDepth = $entryDepth;
         }
     }
 }

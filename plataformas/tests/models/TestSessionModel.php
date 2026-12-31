@@ -6,21 +6,11 @@ final class TestSessionModel
     private Database $db;
     private string $coreSchema;
     private array $normsByInstrument = [];
-    private ?bool $hasUserResultVisibilityColumn = null;
-    private ?bool $hasQuestionOrderModeColumn = null;
-    private ?bool $hasActivityTrackingColumn = null;
-    private ?bool $hasSupervisedModeColumn = null;
-    private ?bool $hasShowQuestionNumbersColumn = null;
-    private ?bool $hasAutoStartColumns = null;
-    private ?bool $hasReopenedDurationColumn = null;
-    private ?bool $hasPausedRemainingColumn = null;
-    private ?bool $hasProcessAvailabilityStatusColumn = null;
-    private ?bool $hasProcessFacialEnrollmentColumn = null;
     private ?bool $hasActivityEventsTable = null;
     private ?bool $hasProcessActivityPolicies = null;
     private ?bool $hasProcessPolicySnapshot = null;
     private array $schemaColumnCache = [];
-    private bool $policySchemaColumnsLoaded = false;
+    private bool $schemaColumnsLoaded = false;
 
     public function __construct(?Database $db = null)
     {
@@ -66,15 +56,17 @@ final class TestSessionModel
         return $fields;
     }
 
-    public function assignableUsersForDemo(): array
+    public function assignableUsersForProcess(int $processId): array
     {
         $users = $this->db->fetchAll("
             SELECT u.id, u.name, u.email, u.age, c.name AS company_name
-            FROM {$this->coreSchema}.users u
-            LEFT JOIN {$this->coreSchema}.companies c ON c.id = u.company_id
-            WHERE u.is_active = 1
-            ORDER BY c.name, u.name
-        ");
+            FROM test_process_users pu
+            JOIN test_processes p ON p.id=pu.process_id
+            JOIN {$this->coreSchema}.users u ON u.id=pu.user_id AND u.company_id=p.company_id
+            JOIN {$this->coreSchema}.companies c ON c.id=p.company_id
+            WHERE pu.process_id=? AND pu.status<>'cancelled' AND p.status='active' AND u.is_active=1
+            ORDER BY u.name, u.id
+        ", [$processId]);
 
         if (!$users) {
             return [];
@@ -95,10 +87,10 @@ final class TestSessionModel
             SELECT ts.user_id, ts.instrument_id, ts.status, i.name AS instrument_name
             FROM test_sessions ts
             JOIN test_instruments i ON i.id = ts.instrument_id
-            WHERE ts.user_id IN (' . $placeholders . ')
+            WHERE ts.process_id=? AND ts.user_id IN (' . $placeholders . ')
               AND ts.status IN ("assigned", "in_progress", "completed", "expired")
             ORDER BY ts.id DESC
-        ', $userIds);
+        ', [$processId, ...$userIds]);
 
         $fieldsByUser = [];
         foreach ($fieldRows as $row) {
@@ -477,128 +469,45 @@ final class TestSessionModel
         ", array_merge($params, $this->resultCompanyScopeParams()));
     }
 
-    public function assign(int $instrumentId, int $userId, ?int $assignedBy): int
+    public function assignMany(array $instrumentIds, array $userIds, int $assignedBy, int $processId): array
     {
-        $existing = $this->db->fetch('
-            SELECT id
-            FROM test_sessions
-            WHERE instrument_id = ? AND user_id = ? AND status IN ("assigned", "in_progress", "completed", "expired")
-            ORDER BY id DESC
-            LIMIT 1
-        ', [$instrumentId, $userId]);
-
-        if ($existing) {
-            return (int) $existing['id'];
+        $none = ['created'=>0, 'existing'=>0, 'requested'=>0];
+        $actor = current_user();
+        if (!$actor || (int)$actor['id'] !== $assignedBy || !has_permission('assign_tests')
+            || $processId < 1 || !$userIds || !$instrumentIds) return $none;
+        foreach ([...$instrumentIds, ...$userIds] as $id) {
+            if (!filter_var($id, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]])) return $none;
         }
-
-        if ($this->hasControlModeColumn()) {
-            return $this->db->insert('
-                INSERT INTO test_sessions (instrument_id, user_id, assigned_by, status, control_mode, audio_visual_upload_failure_policy, audio_visual_interruption_policy, audio_visual_voice_policy, audio_visual_permission_policy, audio_visual_quality_profile)
-                SELECT ?, ?, ?, "assigned", control_mode, audio_visual_upload_failure_policy, audio_visual_interruption_policy, audio_visual_voice_policy, audio_visual_permission_policy, audio_visual_quality_profile
-                FROM test_instruments
-                WHERE id = ?
-            ', [$instrumentId, $userId, $assignedBy, $instrumentId]);
-        }
-
-        return $this->db->insert('
-            INSERT INTO test_sessions (instrument_id, user_id, assigned_by, status)
-            VALUES (?, ?, ?, "assigned")
-        ', [$instrumentId, $userId, $assignedBy]);
-    }
-
-    public function assignMany(array $instrumentIds, array $userIds, ?int $assignedBy): array
-    {
-        $instrumentIds = array_values(array_unique(array_filter(array_map('intval', $instrumentIds), static fn(int $id): bool => $id > 0)));
-        $userIds = array_values(array_unique(array_filter(array_map('intval', $userIds), static fn(int $id): bool => $id > 0)));
-
-        if (!$instrumentIds || !$userIds) {
-            return ['created' => 0, 'existing' => 0, 'requested' => 0];
-        }
-
-        $activePlaceholders = implode(',', array_fill(0, count($instrumentIds), '?'));
-        $activeRows = $this->db->fetchAll("
-            SELECT id
-            FROM test_instruments
-            WHERE status = \"active\" AND id IN ({$activePlaceholders})
-        ", $instrumentIds);
-        $activeInstrumentIds = array_map(static fn(array $row): int => (int) $row['id'], $activeRows);
-
-        if (!$activeInstrumentIds) {
-            return ['created' => 0, 'existing' => 0, 'requested' => 0];
-        }
-
-        $userPlaceholders = implode(',', array_fill(0, count($userIds), '?'));
-        $activeUserRows = $this->db->fetchAll("
-            SELECT id
-            FROM {$this->coreSchema}.users
-            WHERE is_active = 1 AND id IN ({$userPlaceholders})
-        ", $userIds);
-        $activeUserIds = array_map(static fn(array $row): int => (int) $row['id'], $activeUserRows);
-
-        if (!$activeUserIds) {
-            return ['created' => 0, 'existing' => 0, 'requested' => 0];
-        }
-
-        return $this->db->transaction(function (Database $db) use ($activeInstrumentIds, $activeUserIds, $assignedBy): array {
-            $instrumentPlaceholders = implode(',', array_fill(0, count($activeInstrumentIds), '?'));
-            $userPlaceholders = implode(',', array_fill(0, count($activeUserIds), '?'));
-            $existingRows = $db->fetchAll("
-                SELECT instrument_id, user_id
-                FROM test_sessions
-                WHERE instrument_id IN ({$instrumentPlaceholders})
-                  AND user_id IN ({$userPlaceholders})
-                  AND status IN (\"assigned\", \"in_progress\", \"completed\", \"expired\")
-            ", array_merge($activeInstrumentIds, $activeUserIds));
-            $existingPairs = [];
-            foreach ($existingRows as $row) {
-                $existingPairs[(int) $row['instrument_id'] . ':' . (int) $row['user_id']] = true;
-            }
-
-            $requested = count($activeInstrumentIds) * count($activeUserIds);
-            $existing = 0;
-            foreach ($activeInstrumentIds as $instrumentId) {
-                foreach ($activeUserIds as $userId) {
-                    if (isset($existingPairs[$instrumentId . ':' . $userId])) {
-                        $existing++;
-                    }
-                }
-            }
-            $created = $requested - $existing;
-            $instrumentPlaceholders = implode(',', array_fill(0, count($activeInstrumentIds), '?'));
-            $userPlaceholders = implode(',', array_fill(0, count($activeUserIds), '?'));
-            if ($created > 0 && $this->hasControlModeColumn()) {
-                $db->execute('
-                    INSERT INTO test_sessions (instrument_id, user_id, assigned_by, status, control_mode, audio_visual_upload_failure_policy, audio_visual_interruption_policy, audio_visual_voice_policy, audio_visual_permission_policy, audio_visual_quality_profile)
-                    SELECT i.id, u.id, ?, "assigned", i.control_mode, i.audio_visual_upload_failure_policy, i.audio_visual_interruption_policy, i.audio_visual_voice_policy, i.audio_visual_permission_policy, i.audio_visual_quality_profile
-                    FROM test_instruments i
-                    CROSS JOIN ' . $this->coreSchema . '.users u
-                    WHERE i.id IN (' . $instrumentPlaceholders . ') AND u.id IN (' . $userPlaceholders . ')
-                      AND NOT EXISTS (
-                          SELECT 1 FROM test_sessions existing
-                          WHERE existing.instrument_id = i.id AND existing.user_id = u.id
-                            AND existing.status IN ("assigned", "in_progress", "completed", "expired")
-                      )
-                ', array_merge([$assignedBy], $activeInstrumentIds, $activeUserIds));
-            } elseif ($created > 0) {
-                $db->execute('
-                    INSERT INTO test_sessions (instrument_id, user_id, assigned_by, status)
-                    SELECT i.id, u.id, ?, "assigned"
-                    FROM test_instruments i
-                    CROSS JOIN ' . $this->coreSchema . '.users u
-                    WHERE i.id IN (' . $instrumentPlaceholders . ') AND u.id IN (' . $userPlaceholders . ')
-                      AND NOT EXISTS (
-                          SELECT 1 FROM test_sessions existing
-                          WHERE existing.instrument_id = i.id AND existing.user_id = u.id
-                            AND existing.status IN ("assigned", "in_progress", "completed", "expired")
-                      )
-                ', array_merge([$assignedBy], $activeInstrumentIds, $activeUserIds));
-            }
-
-            return [
-                'created' => $created,
-                'existing' => $existing,
-                'requested' => count($activeInstrumentIds) * count($activeUserIds),
-            ];
+        $instruments = array_values(array_unique(array_map('intval', $instrumentIds)));
+        $users = array_values(array_unique(array_map('intval', $userIds)));
+        return $this->db->transaction(function (Database $db) use ($processId,$assignedBy,$actor,$instruments,$users,$none): array {
+            $process = $db->fetch("SELECT company_id FROM test_processes WHERE id=? AND status='active' FOR UPDATE", [$processId]);
+            if (!$process || (int)$process['company_id'] < 1
+                || !(new TestProcessModel($db))->can($actor, $processId, 'manage_process_assignments')) return $none;
+            $i = implode(',',array_fill(0,count($instruments),'?'));
+            $u = implode(',',array_fill(0,count($users),'?'));
+            $validTests = $db->fetchAll("SELECT pi.instrument_id FROM test_process_instruments pi
+                JOIN test_instruments i ON i.id=pi.instrument_id AND i.status='active'
+                WHERE pi.process_id=? AND pi.instrument_id IN ($i) FOR UPDATE", [$processId,...$instruments]);
+            $validUsers = $db->fetchAll("SELECT pu.user_id FROM test_process_users pu
+                JOIN {$this->coreSchema}.users u ON u.id=pu.user_id AND u.is_active=1 AND u.company_id=?
+                WHERE pu.process_id=? AND pu.status<>'cancelled' AND pu.user_id IN ($u) FOR UPDATE",
+                [$process['company_id'],$processId,...$users]);
+            if (count($validTests)!==count($instruments) || count($validUsers)!==count($users)) return $none;
+            $created = $db->execute("INSERT INTO test_sessions (process_id, instrument_id, user_id, assigned_by,
+                status, control_mode, audio_visual_upload_failure_policy, audio_visual_interruption_policy,
+                audio_visual_voice_policy, audio_visual_permission_policy, audio_visual_quality_profile)
+                SELECT pu.process_id,i.id,pu.user_id,?,'assigned',i.control_mode,i.audio_visual_upload_failure_policy,
+                    i.audio_visual_interruption_policy,i.audio_visual_voice_policy,i.audio_visual_permission_policy,i.audio_visual_quality_profile
+                FROM test_process_users pu JOIN test_process_instruments pi ON pi.process_id=pu.process_id
+                JOIN test_instruments i ON i.id=pi.instrument_id
+                WHERE pu.process_id=? AND pi.instrument_id IN ($i) AND pu.user_id IN ($u)
+                AND NOT EXISTS (SELECT 1 FROM test_sessions s WHERE s.process_id=pu.process_id
+                    AND s.instrument_id=i.id AND s.user_id=pu.user_id
+                    AND s.status IN ('assigned','in_progress','completed','expired'))",
+                [$assignedBy,$processId,...$instruments,...$users]);
+            $requested = count($users)*count($instruments);
+            return ['created'=>$created, 'existing'=>$requested-$created, 'requested'=>$requested];
         });
     }
 
@@ -712,19 +621,33 @@ final class TestSessionModel
         return $session;
     }
 
-    public function canSaveDraftForUser(int $sessionId, int $userId): bool
+    public function saveDraftForUser(int $sessionId, int $userId, array $answers): ?array
     {
-        return (bool) $this->db->fetch('
-            SELECT ts.id
+        // LEFT JOIN distingue una sesión válida sin ítems coincidentes de una
+        // sesión no autorizada, incluso en un guardado vacío al salir.
+        $ids = array_map('intval', array_keys($answers));
+        $filter = '';
+        $params = [];
+        if (count($ids) <= 100) {
+            $params = $ids ?: [0];
+            $filter = ' AND it.id IN (' . implode(',', array_fill(0, count($params), '?')) . ')';
+        }
+        $items = $this->db->fetchAll('
+            SELECT it.id
             FROM test_sessions ts
             JOIN test_processes p ON p.id = ts.process_id
             JOIN ' . $this->coreSchema . '.users target_user ON target_user.id = ts.user_id
+            LEFT JOIN test_items it ON it.instrument_id = ts.instrument_id AND it.is_active = 1' . $filter . '
             WHERE ts.id = ?
               AND ts.user_id = ?
               AND ts.status IN ("assigned", "in_progress")
               AND p.company_id = target_user.company_id
-            LIMIT 1
-        ', [$sessionId, $userId]);
+        ', array_merge($params, [$sessionId, $userId]));
+        if (!$items) {
+            return null;
+        }
+        $result = $this->saveAllowedAnswers($sessionId, $answers, array_fill_keys(array_column($items, 'id'), true));
+        return $result['saved'] ? $result : null;
     }
 
     public function findForAdmin(int $sessionId): ?array
@@ -838,12 +761,17 @@ final class TestSessionModel
             return $this->availabilityForSession(['process_id' => 0]);
         }
 
-        $process = $this->db->fetch(
-            'SELECT id AS process_id, status AS process_status, starts_at AS process_starts_at, ends_at AS process_ends_at, '
-            . ($this->hasProcessAvailabilityStatusColumn() ? 'COALESCE(availability_status, "scheduled")' : '"scheduled"')
-            . ' AS process_availability_status FROM test_processes WHERE id = ? LIMIT 1',
-            [$processId]
-        );
+        $select = 'SELECT id AS process_id, status AS process_status, starts_at AS process_starts_at, ends_at AS process_ends_at';
+        $from = ' FROM test_processes WHERE id = ? LIMIT 1';
+        try {
+            $process = $this->db->fetch($select . ', availability_status AS process_availability_status' . $from, [$processId]);
+        } catch (PDOException $error) {
+            if ((int) ($error->errorInfo[1] ?? 0) !== 1054) {
+                throw $error;
+            }
+            // availabilityForSession usa "scheduled" si falta el campo o es nulo.
+            $process = $this->db->fetch($select . $from, [$processId]);
+        }
 
         if (!$process) {
             return [
@@ -967,8 +895,16 @@ final class TestSessionModel
         return $changed;
     }
 
+    private bool $activityExcluded = false;
+
+    public function activityExcludedByPolicy(): bool
+    {
+        return $this->activityExcluded;
+    }
+
     public function logActivity(int $sessionId, int $userId, string $eventType, array $metadata = [], ?int $itemId = null, ?int $blockNumber = null): bool
     {
+        $this->activityExcluded = false;
         if (!$this->hasActivityEventsTable(true)) {
             return false;
         }
@@ -1024,21 +960,36 @@ final class TestSessionModel
             return false;
         }
 
-        $trackActivitySelect = $this->hasActivityTrackingColumn()
-            ? ($this->schemaColumnExists('test_sessions', 'track_activity_enabled') ? 'COALESCE(ts.track_activity_enabled, i.track_activity_enabled)' : 'i.track_activity_enabled') . ' AS track_activity_enabled'
-            : '0 AS track_activity_enabled';
-        $controlModeSelect = $this->hasControlModeColumn() ? 'ts.control_mode AS control_mode' : 'NULL AS control_mode';
-        $session = $this->db->fetch('
-            SELECT ts.instrument_id, ' . $trackActivitySelect . ', ' . $controlModeSelect . '
+        $from = '
             FROM test_sessions ts
             JOIN test_instruments i ON i.id = ts.instrument_id
             WHERE ts.id = ? AND ts.user_id = ?
             LIMIT 1
-        ', [$sessionId, $userId]);
+        ';
+        try {
+            $session = $this->db->fetch(
+                'SELECT ts.instrument_id, COALESCE(ts.track_activity_enabled, i.track_activity_enabled) AS track_activity_enabled,
+                        ts.control_mode' . $from,
+                [$sessionId, $userId]
+            );
+        } catch (PDOException $error) {
+            if ((int) ($error->errorInfo[1] ?? 0) !== 1054) {
+                throw $error;
+            }
+            $track = $this->hasActivityTrackingColumn()
+                ? ($this->schemaColumnExists('test_sessions', 'track_activity_enabled') ? 'COALESCE(ts.track_activity_enabled, i.track_activity_enabled)' : 'i.track_activity_enabled')
+                : '0';
+            $mode = $this->hasControlModeColumn() ? 'ts.control_mode' : 'NULL';
+            $session = $this->db->fetch(
+                'SELECT ts.instrument_id, ' . $track . ' AS track_activity_enabled, ' . $mode . ' AS control_mode' . $from,
+                [$sessionId, $userId]
+            );
+        }
         if (!$session || $this->effectiveControlMode($session) === 'off') {
             return false;
         }
         if ((int) ($session['track_activity_enabled'] ?? 0) !== 1 && !$this->isEssentialActivityEvent($eventType)) {
+            $this->activityExcluded = true;
             return false;
         }
 
@@ -1138,62 +1089,56 @@ final class TestSessionModel
             $allowed[(int) $item['id']] = true;
         }
 
-        $this->db->transaction(function (Database $db) use ($sessionId, $answers, $allowed): void {
-            foreach ($allowed as $itemId => $_) {
-                if (!array_key_exists($itemId, $answers)) {
-                    continue;
-                }
-
-                $answer = $this->answerValueFromPayload($answers[$itemId]);
-                $db->execute('
-                    INSERT INTO test_answers (session_id, item_id, answer_value)
-                    VALUES (?, ?, ?)
-                    ON DUPLICATE KEY UPDATE answer_value = VALUES(answer_value)
-                ', [$sessionId, $itemId, $answer !== '' ? $answer : null]);
-            }
-        });
+        $this->saveAllowedAnswers($sessionId, $answers, $allowed);
     }
 
     public function saveAnswersPayloadForSession(int $sessionId, array $answers): array
     {
         $allowed = $this->answerableItemIdsForSession($sessionId);
-        if (!$allowed) {
-            return ['received_item_ids' => [], 'saved_item_ids' => []];
+        return $this->saveAllowedAnswers($sessionId, $answers, $allowed);
+    }
+
+    private function saveAllowedAnswers(int $sessionId, array $answers, array $allowed): array
+    {
+        $rows = [];
+        foreach ($answers as $rawItemId => $rawAnswer) {
+            $itemId = (int) $rawItemId;
+            if ($itemId > 0 && isset($allowed[$itemId])) {
+                $answer = $this->answerValueFromPayload($rawAnswer);
+                $rows[$itemId] = [$answer !== '' ? $answer : null, null];
+            }
         }
 
-        $receivedItemIds = [];
-        $savedItemIds = [];
-        $this->db->transaction(function (Database $db) use ($sessionId, $answers, $allowed, &$receivedItemIds, &$savedItemIds): void {
-            foreach ($answers as $rawItemId => $rawAnswer) {
-                $itemId = (int) $rawItemId;
-                if ($itemId <= 0 || !isset($allowed[$itemId])) {
-                    continue;
-                }
-
-                $answer = $this->answerValueFromPayload($rawAnswer);
-                $receivedItemIds[] = $itemId;
-                $db->execute('
-                    INSERT INTO test_answers (session_id, item_id, answer_value)
-                    VALUES (?, ?, ?)
-                    ON DUPLICATE KEY UPDATE answer_value = VALUES(answer_value)
-                ', [$sessionId, $itemId, $answer !== '' ? $answer : null]);
-                $savedItemIds[] = $itemId;
+        $itemIds = array_keys($rows);
+        sort($itemIds);
+        $saved = $this->db->retryableTransaction(function (Database $db) use ($sessionId, $rows): bool {
+            $session = $db->fetch('SELECT status FROM test_sessions WHERE id = ? FOR UPDATE', [$sessionId]);
+            if (!$session || !in_array($session['status'], ['assigned', 'in_progress'], true)) {
+                return false;
             }
+            AssessmentAnswerWriter::tests($db, $sessionId, $rows, false);
+            return true;
         });
 
-        sort($receivedItemIds);
-        sort($savedItemIds);
-
         return [
-            'received_item_ids' => array_values(array_unique($receivedItemIds)),
-            'saved_item_ids' => array_values(array_unique($savedItemIds)),
+            'saved' => $saved,
+            'received_item_ids' => $itemIds,
+            'saved_item_ids' => $saved ? $itemIds : [],
         ];
     }
 
     public function verifyAnswersForSession(int $sessionId, array $answers): array
     {
+        // Releer la persistencia real sin cargar textos, escalas ni orden aleatorio.
+        $items = $this->db->fetchAll('
+            SELECT it.id, a.answer_value
+            FROM test_sessions ts
+            JOIN test_items it ON it.instrument_id = ts.instrument_id AND it.is_active = 1
+            LEFT JOIN test_answers a ON a.session_id = ts.id AND a.item_id = it.id
+            WHERE ts.id = ?
+        ', [$sessionId]);
         $persisted = [];
-        foreach ($this->itemsForSession($sessionId) as $item) {
+        foreach ($items as $item) {
             $persisted[(int) ($item['id'] ?? 0)] = trim((string) ($item['answer_value'] ?? ''));
         }
 
@@ -1334,10 +1279,27 @@ final class TestSessionModel
         $adjustments = $instrumentId > 0 ? $this->scoreAdjustmentsForInstrument($instrumentId) : [];
         $contextValues = $adjustments ? $this->contextValuesForSession($sessionId) : [];
         $norms = $instrumentId > 0 ? $this->normsForInstrument($instrumentId) : [];
-        $summary = [];
-
-        $this->db->transaction(function (Database $db) use ($sessionId, $answers, $items, $instrumentId, $rulesByItem, $scalesById, $formulaTerms, $adjustments, $contextValues, $norms, $finalStatus, &$summary): void {
-            $db->execute('DELETE FROM test_answer_scores WHERE session_id = ?', [$sessionId]);
+        return $this->db->retryableTransaction(function (Database $db) use ($sessionId, $answers, $items, $instrumentId, $rulesByItem, $scalesById, $formulaTerms, $adjustments, $contextValues, $norms, $finalStatus): array {
+            $session = $db->fetch('SELECT status, score_summary FROM test_sessions WHERE id = ? FOR UPDATE', [$sessionId]);
+            if (!$session || $session['status'] === 'cancelled') {
+                return [];
+            }
+            $summary = json_decode($session['score_summary'] ?? '[]', true) ?: [];
+            if ($session['status'] === 'completed' || ($session['status'] === 'expired' && ($summary || $finalStatus !== 'expired'))) {
+                return $summary;
+            }
+            $summary = [];
+            // Evitar un DELETE de rango vacío que bloquearía inserciones de otras sesiones.
+            $oldScores = $db->fetchAll('SELECT id FROM test_answer_scores WHERE session_id = ?', [$sessionId]);
+            foreach (array_chunk(array_column($oldScores, 'id'), 100) as $ids) {
+                $marks = implode(',', array_fill(0, count($ids), '?'));
+                $db->execute("DELETE FROM test_answer_scores WHERE id IN ($marks)", $ids);
+            }
+            $saved = [];
+            if (array_diff_key(array_column($items, null, 'id'), $answers)) {
+                $rows = $db->fetchAll('SELECT item_id, answer_value FROM test_answers WHERE session_id = ?', [$sessionId]);
+                $saved = array_column($rows, 'answer_value', 'item_id');
+            }
             $scoreRows = [];
             $answerRows = [];
 
@@ -1345,7 +1307,7 @@ final class TestSessionModel
                 $itemId = (int) $item['id'];
                 $answer = array_key_exists($itemId, $answers)
                     ? $this->answerValueFromPayload($answers[$itemId])
-                    : trim((string) ($item['answer_value'] ?? ''));
+                    : trim((string) ($saved[$itemId] ?? ''));
                 $rules = $rulesByItem[$itemId] ?? [];
                 $legacyScore = $this->scoreAnswer($item, $answer);
                 $answerScore = $legacyScore;
@@ -1400,7 +1362,7 @@ final class TestSessionModel
                     }
                 }
 
-                $answerRows[] = [$sessionId, $itemId, $answer !== '' ? $answer : null, $answerScore];
+                $answerRows[$itemId] = [$answer !== '' ? $answer : null, $answerScore];
 
                 if ($answer !== '') {
                     $this->markAnswered($summary, $rules, $item);
@@ -1415,14 +1377,7 @@ final class TestSessionModel
                     $params
                 );
             }
-            foreach (array_chunk($answerRows, 100) as $chunk) {
-                $params = [];
-                foreach ($chunk as $row) array_push($params, ...$row);
-                $db->execute(
-                    'INSERT INTO test_answers (session_id, item_id, answer_value, score_value) VALUES ' . implode(', ', array_fill(0, count($chunk), '(?, ?, ?, ?)')) . ' ON DUPLICATE KEY UPDATE answer_value = VALUES(answer_value), score_value = VALUES(score_value)',
-                    $params
-                );
-            }
+            AssessmentAnswerWriter::tests($db, $sessionId, $answerRows, true);
 
             $summary = $this->applyNorms($instrumentId, $summary, $norms);
             $summary = $this->applyFormulaTerms($instrumentId, $summary, $formulaTerms, $scalesById);
@@ -1434,9 +1389,8 @@ final class TestSessionModel
                 SET status = ?, completed_at = COALESCE(completed_at, NOW()), score_summary = ?
                 WHERE id = ?
             ', [$finalStatus, json_encode($summary, JSON_UNESCAPED_UNICODE), $sessionId]);
+            return $summary;
         });
-
-        return $summary;
     }
 
     private function scoreRulesForInstrument(int $instrumentId): array
@@ -2118,112 +2072,27 @@ final class TestSessionModel
 
     private function hasUserResultVisibilityColumn(): bool
     {
-        if ($this->hasUserResultVisibilityColumn !== null) {
-            return $this->hasUserResultVisibilityColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME = 'user_can_view_results'
-            ");
-            $this->hasUserResultVisibilityColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasUserResultVisibilityColumn = false;
-        }
-
-        return $this->hasUserResultVisibilityColumn;
+        return $this->schemaColumnExists('test_instruments', 'user_can_view_results');
     }
 
     private function hasQuestionOrderModeColumn(): bool
     {
-        if ($this->hasQuestionOrderModeColumn !== null) {
-            return $this->hasQuestionOrderModeColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME = 'question_order_mode'
-            ");
-            $this->hasQuestionOrderModeColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasQuestionOrderModeColumn = false;
-        }
-
-        return $this->hasQuestionOrderModeColumn;
+        return $this->schemaColumnExists('test_instruments', 'question_order_mode');
     }
 
     private function hasActivityTrackingColumn(): bool
     {
-        if ($this->hasActivityTrackingColumn !== null) {
-            return $this->hasActivityTrackingColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME = 'track_activity_enabled'
-            ");
-            $this->hasActivityTrackingColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasActivityTrackingColumn = false;
-        }
-
-        return $this->hasActivityTrackingColumn;
+        return $this->schemaColumnExists('test_instruments', 'track_activity_enabled');
     }
 
     private function hasSupervisedModeColumn(): bool
     {
-        if ($this->hasSupervisedModeColumn !== null) {
-            return $this->hasSupervisedModeColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME = 'supervised_mode_enabled'
-            ");
-            $this->hasSupervisedModeColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasSupervisedModeColumn = false;
-        }
-
-        return $this->hasSupervisedModeColumn;
+        return $this->schemaColumnExists('test_instruments', 'supervised_mode_enabled');
     }
 
     private function hasControlModeColumn(): bool
     {
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_sessions'
-                  AND COLUMN_NAME = 'control_mode'
-            ");
-
-            return (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            return false;
-        }
+        return $this->schemaColumnExists('test_sessions', 'control_mode');
     }
 
     private function effectiveControlMode(array $row): string
@@ -2309,15 +2178,15 @@ final class TestSessionModel
     {
         $key = $table . '.' . $column;
         if (array_key_exists($key, $this->schemaColumnCache)) return $this->schemaColumnCache[$key];
-        if (!$this->policySchemaColumnsLoaded) {
-            $this->policySchemaColumnsLoaded = true;
+        if (!$this->schemaColumnsLoaded) {
+            $this->schemaColumnsLoaded = true;
             try {
-                $rows = $this->db->fetchAll('SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ("test_processes", "test_sessions")');
+                $rows = $this->db->fetchAll('SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ("test_processes", "test_sessions", "test_instruments")');
                 foreach ($rows as $row) {
                     $this->schemaColumnCache[(string) $row['TABLE_NAME'] . '.' . (string) $row['COLUMN_NAME']] = true;
                 }
             } catch (Throwable $exception) {
-                error_log('Test session policy schema check error: ' . $exception->getMessage());
+                error_log('Test schema check error: ' . $exception->getMessage());
             }
         }
         if (array_key_exists($key, $this->schemaColumnCache)) return true;
@@ -2327,134 +2196,33 @@ final class TestSessionModel
 
     private function hasShowQuestionNumbersColumn(): bool
     {
-        if ($this->hasShowQuestionNumbersColumn !== null) {
-            return $this->hasShowQuestionNumbersColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME = 'show_question_numbers'
-            ");
-            $this->hasShowQuestionNumbersColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasShowQuestionNumbersColumn = false;
-        }
-
-        return $this->hasShowQuestionNumbersColumn;
+        return $this->schemaColumnExists('test_instruments', 'show_question_numbers');
     }
 
     private function hasAutoStartColumns(): bool
     {
-        if ($this->hasAutoStartColumns !== null) {
-            return $this->hasAutoStartColumns;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_instruments'
-                  AND COLUMN_NAME IN ('auto_start_enabled', 'auto_start_order')
-            ");
-            $this->hasAutoStartColumns = (int) ($row['total'] ?? 0) === 2;
-        } catch (Throwable $exception) {
-            error_log('Test session schema check error: ' . $exception->getMessage());
-            $this->hasAutoStartColumns = false;
-        }
-
-        return $this->hasAutoStartColumns;
+        return $this->schemaColumnExists('test_instruments', 'auto_start_enabled')
+            && $this->schemaColumnExists('test_instruments', 'auto_start_order');
     }
 
     private function hasReopenedDurationColumn(): bool
     {
-        if ($this->hasReopenedDurationColumn !== null) {
-            return $this->hasReopenedDurationColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_sessions'
-                  AND COLUMN_NAME = 'reopened_duration_minutes'
-            ");
-            $this->hasReopenedDurationColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasReopenedDurationColumn = false;
-        }
-
-        return $this->hasReopenedDurationColumn;
+        return $this->schemaColumnExists('test_sessions', 'reopened_duration_minutes');
     }
 
     private function hasPausedRemainingColumn(): bool
     {
-        if ($this->hasPausedRemainingColumn !== null) {
-            return $this->hasPausedRemainingColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_sessions'
-                  AND COLUMN_NAME = 'paused_remaining_seconds'
-            ");
-            $this->hasPausedRemainingColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test session schema check error: ' . $exception->getMessage());
-            $this->hasPausedRemainingColumn = false;
-        }
-
-        return $this->hasPausedRemainingColumn;
+        return $this->schemaColumnExists('test_sessions', 'paused_remaining_seconds');
     }
 
     private function hasProcessAvailabilityStatusColumn(): bool
     {
-        if ($this->hasProcessAvailabilityStatusColumn !== null) {
-            return $this->hasProcessAvailabilityStatusColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("
-                SELECT COUNT(*) AS total
-                FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = 'test_processes'
-                  AND COLUMN_NAME = 'availability_status'
-            ");
-            $this->hasProcessAvailabilityStatusColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasProcessAvailabilityStatusColumn = false;
-        }
-
-        return $this->hasProcessAvailabilityStatusColumn;
+        return $this->schemaColumnExists('test_processes', 'availability_status');
     }
 
     private function hasProcessFacialEnrollmentColumn(): bool
     {
-        if ($this->hasProcessFacialEnrollmentColumn !== null) {
-            return $this->hasProcessFacialEnrollmentColumn;
-        }
-
-        try {
-            $row = $this->db->fetch("SELECT COUNT(*) AS total FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'test_processes' AND COLUMN_NAME = 'require_facial_enrollment'");
-            $this->hasProcessFacialEnrollmentColumn = (int) ($row['total'] ?? 0) > 0;
-        } catch (Throwable $exception) {
-            error_log('Test schema check error: ' . $exception->getMessage());
-            $this->hasProcessFacialEnrollmentColumn = false;
-        }
-
-        return $this->hasProcessFacialEnrollmentColumn;
+        return $this->schemaColumnExists('test_processes', 'require_facial_enrollment');
     }
 
     private function timestampOrNull($value): ?int

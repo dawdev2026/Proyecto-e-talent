@@ -4,14 +4,12 @@ declare(strict_types=1);
 final class CompanyController extends Controller
 {
     private CompanyModel $companies;
-    private CompanyDeletionService $deletion;
     private TestUserCleanupService $cleanup;
 
     public function __construct(?Template $view = null, ?CompanyModel $companies = null, ?CompanyDeletionService $deletion = null, ?TestUserCleanupService $cleanup = null)
     {
         parent::__construct($view);
         $this->companies = $companies ?: new CompanyModel();
-        $this->deletion = $deletion ?: new CompanyDeletionService();
         $this->cleanup = $cleanup ?: new TestUserCleanupService();
     }
 
@@ -29,15 +27,8 @@ final class CompanyController extends Controller
             platform_error(404, 'Empresa no encontrada.');
         }
 
-        try {
-            $this->deletion->delete($id);
-            flash('success', 'La empresa y sus datos relacionados fueron eliminados correctamente.');
-        } catch (Throwable $exception) {
-            error_log('Company deletion failed: ' . $exception->getMessage());
-            flash('danger', 'No se pudo completar la eliminacion. Revisa el registro tecnico antes de volver a intentarlo.');
-        }
-
-        redirect('companies');
+        $back=route_url('companies');
+        JointRemoval::handle('company',$id,0,$back,$back);
     }
 
     public function index(): void
@@ -62,9 +53,11 @@ final class CompanyController extends Controller
         try {
             if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 verify_csrf();
-                $result = $this->cleanup->delete($id, (string) ($_POST['confirmation_prefix'] ?? ''));
-                flash('success', sprintf('Se eliminaron %d usuarios de prueba de %s.', $result['users'], $result['company']['name']));
-                redirect('companies');
+                $back=route_url('companies');
+                JointRemoval::handle('cleanup',$id,0,$back,$back,[
+                    'confirmation_prefix'=>(string)($_POST['confirmation_prefix']??'')
+                ]);
+                return;
             }
             $preview = $this->cleanup->preview($id);
         } catch (Throwable $exception) {

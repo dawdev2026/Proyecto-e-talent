@@ -1,14 +1,17 @@
 <?php
 declare(strict_types=1);
 
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
-use PhpOffice\PhpSpreadsheet\IOFactory;
+require_once __DIR__ . '/../services/UserImportStore.php';
+require_once __DIR__ . '/../services/UserImportWorkbook.php';
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 final class UserController extends Controller
 {
+    private const IMPORT_BATCH = 25;
     private const IMPORT_TEMPLATE_KEY = 'user_import_xlsx';
     private const IMPORT_TEMPLATE_VERSION = '5';
     private const CORE_IMPORT_HEADERS = ['rut', 'nombres', 'apellidos', 'correo', 'sexo', 'fecha_nacimiento', 'edad', 'empresa', 'contrasena', 'activo'];
@@ -112,6 +115,43 @@ final class UserController extends Controller
         ], $isDrawer ? null : 'app');
     }
 
+    private function previewRows(?array $preview): Generator
+    {
+        if (isset($preview['store'])) {
+            yield from UserImportStore::open($preview['store'])->rows();
+        }
+    }
+
+    private function previewRow(?array $preview, int $index): ?array
+    {
+        try {
+            foreach ($this->previewRows($preview) as $position => $row) {
+                if ($position === $index) {
+                    return $row;
+                }
+            }
+        } catch (Throwable) {
+            return null;
+        }
+        return null;
+    }
+
+    private function replacePreview(?array $preview): void
+    {
+        $old = $_SESSION['user_import_preview']['store'] ?? null;
+        unset($_SESSION['user_import_preview']);
+        if ($preview !== null) {
+            $_SESSION['user_import_preview'] = $preview;
+        }
+        if ($old && $old['id'] !== ($preview['store']['id'] ?? null)) {
+            try {
+                UserImportStore::remove($old);
+            } catch (Throwable) {
+                // La clave ya no está en la sesión. El mantenimiento retirará el temporal.
+            }
+        }
+    }
+
     public function import(): void
     {
         require_company_user_management();
@@ -129,18 +169,26 @@ final class UserController extends Controller
                 return;
             }
 
-            if ($action === 'recalculate_age') {
-                $preview = $this->recalculateImportAges($fieldDefinitions, $defaultProfile);
-            } else {
-                $preview = $action === 'correct'
-                    ? $this->validateCorrectedRows($fieldDefinitions, $defaultProfile)
-                    : $this->validateImportFile($fieldDefinitions, $defaultProfile);
+            try {
+                if ($action === 'recalculate_age') {
+                    $preview = $this->recalculateImportAges($fieldDefinitions, $defaultProfile);
+                } else {
+                    $preview = $action === 'correct'
+                        ? $this->validateCorrectedRows($fieldDefinitions, $defaultProfile)
+                        : $this->validateImportFile($fieldDefinitions, $defaultProfile);
+                }
+            } catch (UserImportFormula $error) {
+                $preview = $this->importPreviewBase((string) ($_FILES['import_file']['name'] ?? ''));
+                $preview['global_errors'][] = 'La celda ' . $error->getMessage()
+                    . ' contiene una fórmula. Convierte las fórmulas en valores antes de volver a cargar el archivo.';
+            } catch (Throwable $error) {
+                $preview = $this->importPreviewBase((string) ($_FILES['import_file']['name'] ?? ''));
+                $preview['global_errors'][] = 'No se pudo preparar la carga completa. Revisa el archivo y el espacio temporal disponible.';
             }
-            $_SESSION['user_import_preview'] = $preview;
         } else {
-            unset($_SESSION['user_import_preview']);
             $preview = null;
         }
+        $this->replacePreview($preview);
 
         $this->render('users/import', [
             'title' => 'Carga masiva de usuarios | e-talent',
@@ -156,7 +204,6 @@ final class UserController extends Controller
         require_company_user_management();
 
         $preview = $_SESSION['user_import_preview'] ?? null;
-        $rows = is_array($preview['rows'] ?? null) ? $preview['rows'] : [];
         $draw = max(0, (int) ($_GET['draw'] ?? 0));
         $start = max(0, (int) ($_GET['start'] ?? 0));
         $length = (int) ($_GET['length'] ?? 25);
@@ -164,25 +211,28 @@ final class UserController extends Controller
         $searchParam = $_GET['search'] ?? [];
         $search = trim(is_array($searchParam) ? (string) ($searchParam['value'] ?? '') : '');
         $fieldDefinitions = $this->fields->activeForUsers();
-        $indexedRows = [];
-
-        foreach ($rows as $index => $row) {
-            if ($search !== '' && !$this->importRowMatchesSearch($row, $search, $fieldDefinitions)) {
-                continue;
+        $pageRows = [];
+        $filtered = 0;
+        try {
+            foreach ($this->previewRows($preview) as $index => $row) {
+                if ($search !== '' && !$this->importRowMatchesSearch($row, $search, $fieldDefinitions)) {
+                    continue;
+                }
+                if ($filtered >= $start && count($pageRows) < $length) {
+                    $pageRows[] = ['index' => $index, 'row' => $row];
+                }
+                ++$filtered;
             }
-
-            $indexedRows[] = [
-                'index' => (int) $index,
-                'row' => $row,
-            ];
+        } catch (Throwable) {
+            $this->jsonResponse(['draw' => $draw, 'data' => [], 'recordsTotal' => 0, 'recordsFiltered' => 0,
+                'error' => 'Vista previa no disponible. Valida el archivo nuevamente.']);
+            return;
         }
-
-        $pageRows = array_slice($indexedRows, $start, $length);
 
         $this->jsonResponse([
             'draw' => $draw,
-            'recordsTotal' => count($rows),
-            'recordsFiltered' => count($indexedRows),
+            'recordsTotal' => (int) ($preview['summary']['processed'] ?? 0),
+            'recordsFiltered' => $filtered,
             'data' => array_map(function (array $entry) use ($fieldDefinitions): array {
                 return $this->importPreviewTableRow((int) $entry['index'], $entry['row'], $fieldDefinitions);
             }, $pageRows),
@@ -195,7 +245,7 @@ final class UserController extends Controller
 
         $preview = $_SESSION['user_import_preview'] ?? null;
         $index = max(0, (int) ($_GET['index'] ?? -1));
-        $row = is_array($preview['rows'][$index] ?? null) ? $preview['rows'][$index] : null;
+        $row = $this->previewRow($preview, $index);
 
         if (!$row) {
             http_response_code(404);
@@ -219,7 +269,8 @@ final class UserController extends Controller
         $preview = $_SESSION['user_import_preview'] ?? null;
         $index = max(0, (int) ($_POST['row_index'] ?? -1));
 
-        if (!$preview || !is_array($preview['rows'][$index] ?? null)) {
+        $original = $this->previewRow($preview, $index);
+        if (!$original) {
             $this->jsonResponse([
                 'ok' => false,
                 'message' => 'No se encontro la previsualizacion o la fila solicitada.',
@@ -229,16 +280,24 @@ final class UserController extends Controller
 
         $fieldDefinitions = $this->fields->activeForUsers();
         $defaultProfile = $this->profiles->defaultRequesterProfile();
-        $rows = $preview['rows'];
-        $rows[$index] = $this->importRowFromPostedData($_POST, (int) ($rows[$index]['row_number'] ?? ($index + 2)), $fieldDefinitions, $defaultProfile);
-
-        $updatedPreview = $this->validateImportRows(
-            $rows,
-            $fieldDefinitions,
-            $defaultProfile,
-            $this->importPreviewBase((string) ($preview['uploaded_name'] ?? 'Correcciones en pantalla'))
-        );
-        $_SESSION['user_import_preview'] = $updatedPreview;
+        $edited = $this->importRowFromPostedData($_POST, (int) $original['row_number'], $fieldDefinitions, $defaultProfile);
+        $rows = (function () use ($preview, $index, $edited) {
+            foreach ($this->previewRows($preview) as $position => $row) {
+                yield $position === $index ? $edited : $row;
+            }
+        })();
+        try {
+            $updatedPreview = $this->validateImportRows(
+                $rows,
+                $fieldDefinitions,
+                $defaultProfile,
+                $this->importPreviewBase((string) ($preview['uploaded_name'] ?? 'Correcciones en pantalla'))
+            );
+        } catch (Throwable) {
+            $this->jsonResponse(['ok' => false, 'message' => 'No se pudo guardar la corrección. Revisa la vista previa.'], 422);
+            return;
+        }
+        $this->replacePreview($updatedPreview);
 
         $this->jsonResponse([
             'ok' => true,
@@ -603,15 +662,20 @@ final class UserController extends Controller
             return $preview;
         }
 
-        $workbook = $this->readXlsxWorkbook((string) $file['tmp_name']);
-        $sheetRows = $workbook['rows'];
-
-        if (!$sheetRows) {
+        $workbook = new UserImportWorkbook((string) $file['tmp_name']);
+        $meta = [];
+        foreach ($workbook->rows(true) as $values) {
+            $key = $values[0] ?? '';
+            if ($key !== '') {
+                $meta[$key] = $values[1] ?? '';
+            }
+        }
+        $sheetRows = $workbook->rows();
+        if (!$sheetRows->valid()) {
             $preview['global_errors'][] = 'El archivo no contiene filas legibles.';
             return $preview;
         }
-
-        $headers = array_shift($sheetRows);
+        $headers = $sheetRows->key() === 1 ? $sheetRows->current() : [];
         if (!$headers || !$this->rowHasData($headers)) {
             $preview['global_errors'][] = 'El archivo no contiene encabezados.';
             return $preview;
@@ -627,7 +691,6 @@ final class UserController extends Controller
             $fieldDefinitions
         ));
 
-        $meta = $workbook['meta'];
         if (($meta['template'] ?? '') !== self::IMPORT_TEMPLATE_KEY || ($meta['version'] ?? '') !== self::IMPORT_TEMPLATE_VERSION) {
             $preview['global_errors'][] = 'El archivo no corresponde a la plantilla oficial de carga masiva. Descarga la data existente y trabaja sobre ese archivo.';
         } elseif (($meta['headers_signature'] ?? '') !== $this->headersSignature($requiredHeaders)) {
@@ -640,17 +703,13 @@ final class UserController extends Controller
             }
         }
 
-        $rowNumber = 1;
-        $rows = [];
-
-        foreach ($sheetRows as $values) {
-            $rowNumber++;
-            if (!$this->rowHasData($values)) {
-                continue;
+        $rows = (function () use ($sheetRows, $normalizedHeaders, $fieldDefinitions, $defaultProfile) {
+            foreach ($sheetRows as $rowNumber => $values) {
+                if ($rowNumber > 1 && $this->rowHasData($values)) {
+                    yield $this->buildImportRowFromCells($rowNumber, $values, $normalizedHeaders, $fieldDefinitions, $defaultProfile);
+                }
             }
-
-            $rows[] = $this->buildImportRowFromCells($rowNumber, $values, $normalizedHeaders, $fieldDefinitions, $defaultProfile);
-        }
+        })();
 
         return $this->validateImportRows($rows, $fieldDefinitions, $defaultProfile, $preview);
     }
@@ -712,31 +771,27 @@ final class UserController extends Controller
     private function recalculateImportAges(array $fieldDefinitions, ?array $defaultProfile): array
     {
         $previousPreview = $_SESSION['user_import_preview'] ?? null;
-        if (!$previousPreview || !is_array($previousPreview['rows'] ?? null)) {
+        if (empty($previousPreview['store'])) {
             $preview = $this->importPreviewBase('Recalculo de edades');
             $preview['global_errors'][] = 'Primero valida un archivo para poder recalcular las edades.';
             return $this->appendImportErrorSummary($preview, $fieldDefinitions);
         }
 
-        $rows = $previousPreview['rows'];
         $changed = 0;
-
-        foreach ($rows as &$row) {
-            $birthDate = $this->normalizeBirthDateInput((string) ($row['data']['birth_date'] ?? ''));
-            if (!$this->isValidBirthDate($birthDate)) {
-                continue;
+        $rows = (function () use ($previousPreview, &$changed) {
+            foreach ($this->previewRows($previousPreview) as $row) {
+                $birthDate = $this->normalizeBirthDateInput((string) ($row['data']['birth_date'] ?? ''));
+                if ($this->isValidBirthDate($birthDate)) {
+                    $expectedAge = UserModel::calculateAge($birthDate);
+                    if (!$this->isValidAge((string) ($row['data']['age'] ?? ''), $expectedAge)) {
+                        $row['data']['birth_date'] = $birthDate;
+                        $row['data']['age'] = (string) $expectedAge;
+                        ++$changed;
+                    }
+                }
+                yield $row;
             }
-
-            $expectedAge = UserModel::calculateAge($birthDate);
-            if ($this->isValidAge((string) ($row['data']['age'] ?? ''), $expectedAge)) {
-                continue;
-            }
-
-            $row['data']['birth_date'] = $birthDate;
-            $row['data']['age'] = (string) $expectedAge;
-            $changed++;
-        }
-        unset($row);
+        })();
 
         $preview = $this->validateImportRows(
             $rows,
@@ -762,23 +817,25 @@ final class UserController extends Controller
         }
 
         $preview = $_SESSION['user_import_preview'] ?? null;
-        if (!$preview || empty($preview['valid'])) {
+        if (empty($preview['valid']) || empty($preview['store'])) {
             flash('danger', 'Primero valida un archivo sin errores.');
             redirect(route_url('user.import'));
         }
 
         try {
-            $rows = $preview['rows'];
-            if (is_company_admin_user() || (has_permission('manage_company_users') && !has_permission('manage_users'))) {
+            $rows = (function () use ($preview) {
+                $scoped = is_company_admin_user() || (has_permission('manage_company_users') && !has_permission('manage_users'));
                 $companyId = (int) (current_user()['company_id'] ?? 0);
-                foreach ($rows as &$row) {
-                    $row['data']['company_id'] = $companyId;
-                    $row['data']['role'] = 'usuario';
+                foreach ($this->previewRows($preview) as $row) {
+                    if ($scoped) {
+                        $row['data']['company_id'] = $companyId;
+                        $row['data']['role'] = 'usuario';
+                    }
+                    yield $row;
                 }
-                unset($row);
-            }
+            })();
             $result = $this->users->importUsers($rows, $fieldDefinitions);
-            unset($_SESSION['user_import_preview']);
+            $this->replacePreview(null);
             flash('success', 'Carga aplicada: ' . (int) $result['created'] . ' usuarios creados y ' . (int) $result['updated'] . ' actualizados.');
             redirect(route_url('users'));
         } catch (Throwable $exception) {
@@ -975,9 +1032,34 @@ final class UserController extends Controller
         return $row;
     }
 
-    private function validateImportRows(array $rows, array $fieldDefinitions, ?array $defaultProfile, array $preview): array
+    private function validateImportRows(iterable $rows, array $fieldDefinitions, ?array $defaultProfile, array $preview): array
     {
+        $store = UserImportStore::create();
         $companiesByName = $this->users->companiesByName();
+        $batch = [];
+        foreach ($rows as $row) {
+            $batch[] = $row;
+            if (count($batch) === self::IMPORT_BATCH) {
+                $this->validateImportBatch($batch, $fieldDefinitions, $defaultProfile, $companiesByName, $store, $preview);
+                $batch = [];
+            }
+        }
+        if ($batch) {
+            $this->validateImportBatch($batch, $fieldDefinitions, $defaultProfile, $companiesByName, $store, $preview);
+        }
+
+        if (!$preview['summary']['processed']) {
+            $preview['global_errors'][] = 'El archivo no contiene filas de usuarios.';
+            return $preview;
+        }
+        $preview['valid'] = !$preview['global_errors'] && !$preview['summary']['with_errors'];
+        $preview = $this->appendImportErrorSummary($preview, $fieldDefinitions, $store->rows());
+        $preview['store'] = $store->seal();
+        return $preview;
+    }
+
+    private function validateImportBatch(array $rows, array $fieldDefinitions, ?array $defaultProfile, array $companiesByName, UserImportStore $store, array &$preview): void
+    {
         $ruts = [];
         $emails = [];
         foreach ($rows as $candidateRow) {
@@ -996,8 +1078,6 @@ final class UserController extends Controller
             $existingByRut[UserModel::formatRut((string) ($existingUser['rut'] ?? ''))] = $existingUser;
             $existingByEmail[mb_strtolower(trim((string) ($existingUser['email'] ?? '')))] = $existingUser;
         }
-        $seenEmails = [];
-        $seenRuts = [];
         foreach ($rows as $row) {
             $row['errors'] = [];
             $row['field_errors'] = [];
@@ -1026,10 +1106,9 @@ final class UserController extends Controller
             $rutKey = UserModel::formatRut($row['data']['rut'] ?? '');
             if (!UserModel::isValidRut($rutKey)) {
                 $this->addImportError($row, 'rut', 'RUT no valido. Formato esperado: 12.345.678-5, con digito verificador correcto.');
-            } elseif (isset($seenRuts[$rutKey])) {
+            } elseif ($store->duplicate('rut', $rutKey)) {
                 $this->addImportError($row, 'rut', 'RUT duplicado dentro del archivo. Deja solo una fila por persona.');
-            } else {
-                $seenRuts[$rutKey] = true;
+
             }
 
             if (trim((string) ($row['data']['first_names'] ?? '')) === '') {
@@ -1042,10 +1121,9 @@ final class UserController extends Controller
             $emailKey = mb_strtolower($row['data']['email']);
             if (!filter_var($row['data']['email'], FILTER_VALIDATE_EMAIL)) {
                 $this->addImportError($row, 'email', 'Correo no valido. Formato esperado: nombre@dominio.cl.');
-            } elseif (isset($seenEmails[$emailKey])) {
+            } elseif ($store->duplicate('correo', $emailKey)) {
                 $this->addImportError($row, 'email', 'Correo duplicado dentro del archivo. Usa un correo unico por persona.');
-            } else {
-                $seenEmails[$emailKey] = true;
+
             }
 
             if (!in_array($row['data']['sex'] ?? '', UserModel::ALLOWED_SEXES, true)) {
@@ -1127,17 +1205,8 @@ final class UserController extends Controller
             $preview['summary']['processed']++;
             (int) $row['data']['is_active'] === 1 ? $preview['summary']['enabled']++ : $preview['summary']['disabled']++;
             $row['errors'] ? $preview['summary']['with_errors']++ : $preview['summary']['without_errors']++;
-            $preview['rows'][] = $row;
+            $store->add($row);
         }
-
-        if (!$preview['rows']) {
-            $preview['global_errors'][] = 'El archivo no contiene filas de usuarios.';
-        }
-
-        $hasRowErrors = array_reduce($preview['rows'], static fn(bool $carry, array $row): bool => $carry || (bool) $row['errors'], false);
-        $preview['valid'] = !$preview['global_errors'] && !$hasRowErrors;
-
-        return $this->appendImportErrorSummary($preview, $fieldDefinitions);
     }
 
     private function emptyImportSummary(): array
@@ -1163,9 +1232,9 @@ final class UserController extends Controller
         ];
     }
 
-    private function appendImportErrorSummary(array $preview, array $fieldDefinitions): array
+    private function appendImportErrorSummary(array $preview, array $fieldDefinitions, iterable $rows = []): array
     {
-        $errorSummary = $this->summarizeImportErrors(is_array($preview['rows'] ?? null) ? $preview['rows'] : [], $fieldDefinitions);
+        $errorSummary = $this->summarizeImportErrors($rows, $fieldDefinitions);
         $preview['error_summary'] = $errorSummary;
         $preview['summary']['total_errors'] = $errorSummary['total_errors'];
         $preview['summary']['age_errors'] = $errorSummary['age_errors'];
@@ -1173,7 +1242,7 @@ final class UserController extends Controller
         return $preview;
     }
 
-    private function summarizeImportErrors(array $rows, array $fieldDefinitions): array
+    private function summarizeImportErrors(iterable $rows, array $fieldDefinitions): array
     {
         $labels = [
             'profile_id' => 'Perfil',
@@ -1255,48 +1324,6 @@ final class UserController extends Controller
         $row['field_errors'][$field][] = $message;
     }
 
-    private function readXlsxWorkbook(string $path): array
-    {
-        $empty = ['rows' => [], 'meta' => []];
-        if (!class_exists(IOFactory::class)) {
-            return $empty;
-        }
-
-        try {
-            $spreadsheet = IOFactory::load($path);
-        } catch (Throwable $exception) {
-            return $empty;
-        }
-
-        $sheet = $spreadsheet->getActiveSheet();
-        $highestRow = $sheet->getHighestDataRow();
-        $highestColumn = $sheet->getHighestDataColumn();
-        if ($highestRow < 1 || ($highestColumn === 'A' && trim((string) $sheet->getCell('A1')->getFormattedValue()) === '')) {
-            $spreadsheet->disconnectWorksheets();
-            return $empty;
-        }
-
-        $rows = [];
-        foreach ($sheet->rangeToArray('A1:' . $highestColumn . $highestRow, '', true, true, false) as $row) {
-            $rows[] = array_map(static fn($value): string => trim((string) $value), $row);
-        }
-
-        $meta = [];
-        $metaSheet = $spreadsheet->getSheetByName('_import_meta');
-        if ($metaSheet) {
-            $metaRows = $metaSheet->rangeToArray('A1:B10', '', true, true, false);
-            foreach ($metaRows as $metaRow) {
-                $key = trim((string) ($metaRow[0] ?? ''));
-                if ($key !== '') {
-                    $meta[$key] = trim((string) ($metaRow[1] ?? ''));
-                }
-            }
-        }
-
-        $spreadsheet->disconnectWorksheets();
-        return ['rows' => $rows, 'meta' => $meta];
-    }
-
     private function downloadXlsx(string $filename, array $rows): void
     {
         if (!class_exists(Spreadsheet::class)) {
@@ -1325,9 +1352,8 @@ final class UserController extends Controller
 
         foreach ($rows as $rowIndex => $row) {
             foreach ($row as $columnIndex => $value) {
-                $sheet->setCellValueExplicitByColumnAndRow(
-                    $columnIndex + 1,
-                    $rowIndex + 1,
+                $sheet->setCellValueExplicit(
+                    Coordinate::stringFromColumnIndex($columnIndex + 1) . ($rowIndex + 1),
                     (string) $value,
                     DataType::TYPE_STRING
                 );
@@ -1337,13 +1363,14 @@ final class UserController extends Controller
         if ($rows) {
             $lastColumn = count($rows[0]);
             $lastRow = count($rows);
-            $sheet->getStyleByColumnAndRow(1, 1, $lastColumn, 1)->getFont()->setBold(true);
-            $sheet->getStyleByColumnAndRow(1, 1, $lastColumn, 1)->getFill()
+            $endColumn = Coordinate::stringFromColumnIndex(max(1, $lastColumn));
+            $sheet->getStyle('A1:' . $endColumn . '1')->getFont()->setBold(true);
+            $sheet->getStyle('A1:' . $endColumn . '1')->getFill()
                 ->setFillType(Fill::FILL_SOLID)
                 ->getStartColor()->setARGB('FFE8F0FE');
-            $sheet->setAutoFilterByColumnAndRow(1, 1, $lastColumn, max(1, $lastRow));
+            $sheet->setAutoFilter('A1:' . $endColumn . $lastRow);
             for ($column = 1; $column <= $lastColumn; $column++) {
-                $sheet->getColumnDimensionByColumn($column)->setAutoSize(true);
+                $sheet->getColumnDimension(Coordinate::stringFromColumnIndex($column))->setAutoSize(true);
             }
             $sheet->freezePane('A2');
         }
