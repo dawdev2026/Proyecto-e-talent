@@ -1,7 +1,7 @@
 /* Metricatest: portada general. Las marcas de empresas conservan su presentación. */
 :where(.mt-access.mt-approved) {
     --mt-bg:#f8f8f5; --mt-sheet:#fff; --mt-ink:#18201a; --mt-copy:#4c5850;
-    --mt-label:#59665d; --mt-line:#a2ada4; --mt-stroke:#dfe5df;
+    --mt-label:#59665d; --mt-line:#838d80; --mt-stroke:#dfe5df;
     --mt-accent:#536b49; --mt-deep:#3f5237; --mt-soft:#e3ebde;
 }
 html[data-theme="dark"] :where(.mt-access.mt-approved) {

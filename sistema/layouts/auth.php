@@ -52,7 +52,7 @@ if (!in_array($authTheme, ['light', 'dark'], true)) {
     <link href="<?= e(url('assets/css/coreui-adapter.css')) ?>" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
     <link href="<?= e(url('assets/css/app.css?v=' . (string) filemtime(__DIR__ . '/../../public/assets/css/app.css'))) ?>" rel="stylesheet">
-<?php if ($metricApprovedLogin): ?><link href="<?= e(url('assets/css/metricatest-login.css?v=33300835bc3a')) ?>" rel="stylesheet"><?php endif; ?>
+<?php if ($metricApprovedLogin): ?><link href="<?= e(url('assets/css/metricatest-login.css?v=b91bd48f1567')) ?>" rel="stylesheet"><?php endif; ?>
     <script>
         const savedTheme = localStorage.getItem('corePlatformTheme') || '<?= e($authTheme) ?>';
         document.documentElement.setAttribute('data-theme', savedTheme);
